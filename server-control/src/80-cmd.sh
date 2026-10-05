@@ -243,6 +243,7 @@ cmd_install() {
             log "downloading $name @ $ver"
             tmp=$(mktemp "$bin.XXXXXX" 2>/dev/null) || tmp="$bin.new.$$"
             _fetch_verified "$asset_url" "$latest_url" "$tmp" "$ver" "$name"
+            [ -n "${_DL_VER:-}" ] && ver="$_DL_VER"
             with_lock
             _place_binary "$tmp" "$bin" "$ver"
         else

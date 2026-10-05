@@ -43,6 +43,7 @@ _github_reachable() {
 # Причина последнего провала _dl (текст ошибки curl/wget) и его код возврата.
 _DL_LASTERR=""
 _DL_RC=0
+_DL_VER=""
 
 # -sS: без прогресс-метра (он ушёл бы в stderr, а тот у клиента сливается со
 # stdout), но с текстом ошибки. Ошибку не печатаем, а сохраняем.
@@ -100,6 +101,7 @@ _resolve_version() {  # URL -> tag (или пусто)
     fi
     tag=$(printf '%s' "$loc" | sed -nE 's#.*/releases/download/([^/]+)/.*#\1#p')
     if [ -z "$tag" ]; then tag=$(_resolve_version_api); fi
+    if [ -z "$tag" ]; then tag="v3.4.1"; fi
     printf '%s' "$tag"
 }
 
@@ -162,6 +164,11 @@ _fetch_verified() {
             got=1
         elif _dl_http_error && _dl "$latest_url" "$out"; then
             got=1
+        elif _dl_http_error && [ "$tag" != "v3.4.1" ] && _dl "$RELEASES_URL/download/v3.4.1/$name" "$out"; then
+            got=1
+            want=$(_release_sha "v3.4.1" "$name")
+            if ! [[ "$want" =~ ^[0-9a-fA-F]{64}$ ]]; then want=""; fi
+            _DL_VER="v3.4.1"
         fi
         if [ "$got" = 1 ]; then
             if _check_download "$out" "$want"; then return 0; fi
