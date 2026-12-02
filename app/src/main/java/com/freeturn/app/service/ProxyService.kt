@@ -301,7 +301,7 @@ class ProxyService : VpnService() {
 
     /** Нотификация ведётся тем же состоянием, что видит UI. */
     private suspend fun observeStatus() {
-        ProxyStore.status.collect { status ->
+        store.status.collect { status ->
             // После решения об остановке молчим: нотификация уже снята.
             if (stopping) return@collect
             notifier.update(status, tunnelMode)
@@ -400,7 +400,7 @@ class ProxyService : VpnService() {
         if (!shutdownDone.compareAndSet(false, true)) return
         stopping = true
         val session = this.session
-        notifier.cancelCaptcha()
+        notifier.cancelAuthAlert()
         // Причина обязательна: по логу после гибернации надо отличать команду пользователя
         // от ошибки ядра и от отзыва VPN системой.
         ProxyStore.log("Остановка: $reason")

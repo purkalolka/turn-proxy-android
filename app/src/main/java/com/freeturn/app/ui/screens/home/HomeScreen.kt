@@ -5,6 +5,12 @@
 
 package com.freeturn.app.ui.screens.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.heightIn
 import android.content.Intent
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +32,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,10 +44,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.data.config.SplitTunnelMode
+import com.freeturn.app.domain.proxy.ProxyPhase
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
-import com.freeturn.app.data.HapticUtil
 import com.freeturn.app.ui.screens.splittunnel.SplitTunnelModal
+import com.freeturn.app.ui.screens.vkauth.VkAuthPromptBanner
+import com.freeturn.app.ui.theme.LocalReducedMotion
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
+import com.freeturn.app.viewmodel.proxy.VkAuthViewModel
+import com.freeturn.app.viewmodel.server.ServerConfigViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import kotlinx.coroutines.launch
 import com.freeturn.app.ui.theme.Spacing
@@ -50,11 +62,15 @@ import com.freeturn.app.ui.theme.Spacing
 fun HomeScreen(
     settingsViewModel: SettingsViewModel,
     proxyViewModel: ProxyViewModel,
+    vkAuthViewModel: VkAuthViewModel,
     onOpenServerSettings: (String) -> Unit,
     onAddServer: () -> Unit
 ) {
     val context = LocalContext.current
     val status by proxyViewModel.status.collectAsStateWithLifecycle()
+    val vkAuth by vkAuthViewModel.state.collectAsStateWithLifecycle()
+    val traffic by proxyViewModel.traffic.collectAsStateWithLifecycle()
+    val ping by proxyViewModel.ping.collectAsStateWithLifecycle()
     val uptimeText = rememberProxyUptime(status.connectedSince)
     val clientConfig by settingsViewModel.clientConfig.collectAsStateWithLifecycle()
     val updateState by settingsViewModel.updateState.collectAsStateWithLifecycle()
@@ -95,6 +111,12 @@ fun HomeScreen(
         proxyViewModel.start()
     }
 
+    LaunchedEffect(Unit) {
+        vkAuthViewModel.startAfterAuth.collect {
+            startProxyWithTunnel()
+        }
+    }
+
     val sheetColor = MaterialTheme.colorScheme.surfaceContainerLow
 
     // Без серверов: Scaffold с приглашением добавить. Не загружен: пустое тело.
@@ -125,9 +147,11 @@ fun HomeScreen(
                 ServersSheetContent(
                     snapshot = serversSnapshot,
                     privacyMode = privacyMode,
-                    callLink = clientConfig.vkLink,
-                    // Правка ссылки только пока прокси стоит (новая комната = реконнект).
-                    callLinkLocked = status.busy,
+                    callLink = clientConfig.callLink,
+                    providerLocked = status.busy,
+                    vkSessionActive = vkAuth.sessionActive,
+                    vkDisplayName = vkAuth.profile.displayName,
+                    vkAvatarPath = vkAuth.profile.avatarPath,
                     onApplyServer = { id ->
                         settingsViewModel.applyServer(id)
                         scope.launch { sheetScaffoldState.bottomSheetState.partialExpand() }
@@ -137,7 +161,12 @@ fun HomeScreen(
                         scope.launch { sheetScaffoldState.bottomSheetState.partialExpand() }
                         onOpenServerSettings(id)
                     },
-                    onSaveCallLink = { settingsViewModel.setActiveVkLink(it) }
+                    onSaveCallLink = { serverConfigViewModel.setActiveCallLink(it) },
+                    onSetProvider = { serverConfigViewModel.setActiveProvider(it) },
+                    onOpenVkAccount = {
+                        scope.launch { sheetScaffoldState.bottomSheetState.partialExpand() }
+                        vkAuthViewModel.openAccountSheet()
+                    }
                 )
             },
             snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -157,30 +186,64 @@ fun HomeScreen(
                         uptimeText = uptimeText,
                         decorEnabled = seasonalDecor,
                         onToggle = {
-                            // Любая непокоящаяся фаза (включая капчу и старт) - остановка.
+                            // Любая непокоящаяся фаза (включая ожидание входа и старт) - остановка.
                             if (status.busy) {
                                 HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_OFF)
                                 proxyViewModel.stop()
+                            } else if (clientConfig.provider == Provider.RELAY && !vkAuth.sessionActive) {
+                                HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
+                                vkAuthViewModel.openWebLogin(startProxyOnSuccess = true)
                             } else {
                                 HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_ON)
                                 startProxyWithTunnel()
                             }
                         }
                     )
-                }
-
-                // Индикатор split-tunneling (только для WG).
-                if (clientConfig.wireGuardActive) {
-                    SplitTunnelChip(
-                        splitActive = clientConfig.splitTunnelMode != SplitTunnelMode.ALL,
-                        onClick = {
-                            HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
-                            showSplitSheet.value = true
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = Spacing.md)
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val reducedMotion = LocalReducedMotion.current
+                        val showVkBanner = clientConfig.provider == Provider.RELAY &&
+                            (!vkAuth.sessionActive || status.phase == ProxyPhase.AuthRequired)
+                        AnimatedVisibility(
+                            visible = showVkBanner,
+                            enter = if (reducedMotion) androidx.compose.animation.EnterTransition.None
+                            else fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
+                                expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()),
+                            exit = if (reducedMotion) androidx.compose.animation.ExitTransition.None
+                            else fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec())
+                        ) {
+                            VkAuthPromptBanner(
+                                expired = status.phase == ProxyPhase.AuthRequired,
+                                onSignIn = {
+                                    vkAuthViewModel.openWebLogin(startProxyOnSuccess = !status.busy)
+                                },
+                                modifier = Modifier.padding(top = Spacing.md)
+                            )
+                        }
+                        ConnectionStatsCard(
+                            status = status,
+                            traffic = traffic,
+                            ping = ping,
+                            onPingClick = proxyViewModel::refreshPing,
+                            modifier = Modifier
+                                .heightIn(min = StatsCardMinHeight)
+                                .padding(top = Spacing.lg)
+                        )
+                        if (clientConfig.wireGuardActive) {
+                            SplitTunnelChip(
+                                splitActive = clientConfig.splitTunnelMode !=
+                                    SplitTunnelMode.ALL,
+                                onClick = {
+                                    HapticUtil.perform(
+                                        context,
+                                        HapticUtil.Pattern.CLICK
+                                    )
+                                    showSplitSheet.value = true
+                                },
+                                modifier = Modifier.padding(bottom = Spacing.md)
+                            )
+                        }
+                    }
                 }
             }
         }

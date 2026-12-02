@@ -49,7 +49,6 @@ data class CoreConfigJson(
     data class Vk(
         val links: List<String>,
         val streamsPerCred: Int,
-        val manualCaptcha: Boolean,
         val platform: String,
     )
 
@@ -130,7 +129,6 @@ fun ClientConfig.toCoreJson(
                 links = listOf(vkLink),
                 streamsPerCred = streamsPerCred.takeIf { it > 0 }
                     ?: ClientConfig.DEFAULT_STREAMS_PER_CRED,
-                manualCaptcha = manualCaptcha,
                 platform = CoreConfigJson.PLATFORM_MOBILE,
             ),
             obf = CoreConfigJson.Obf(

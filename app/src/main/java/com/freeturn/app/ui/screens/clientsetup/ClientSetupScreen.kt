@@ -206,20 +206,18 @@ fun ClientSetupScreen(
                     onUseCarrierDns = { v -> clientEdit { it.copy(useCarrierDns = v) } }
                 )
 
-                AdvancedSection(
-                    useUdp = saved.useUdp,
-                    onUseUdp = { v ->
-                        HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_ON)
-                        clientEdit { it.copy(useUdp = v) }
-                    },
-                    manualCaptcha = saved.manualCaptcha,
-                    onManualCaptcha = { v -> clientEdit { it.copy(manualCaptcha = v) } },
-                    magicSwitch = saved.magicSwitch,
-                    onMagicSwitch = { v -> clientEdit { it.copy(magicSwitch = v) } },
-                    magicTurn = magicTurn,
-                    onMagicTurn = { magicTurn = it; fieldsDirty = true },
-                    privacyMode = privacyMode
-                )
+                // Транспорт до реле и свой TURN - всё про relay; direct их игнорирует.
+                if (saved.provider == Provider.RELAY) {
+                    AdvancedSection(
+                        useUdp = saved.useUdp,
+                        onUseUdp = { v -> clientEdit { it.copy(useUdp = v) } },
+                        magicSwitch = saved.magicSwitch,
+                        onMagicSwitch = { v -> clientEdit { it.copy(magicSwitch = v) } },
+                        magicTurn = magicTurn,
+                        onMagicTurn = { magicTurn = it; fieldsDirty = true },
+                        privacyMode = privacyMode
+                    )
+                }
 
                 Spacer(Modifier.height(24.dp))
             }

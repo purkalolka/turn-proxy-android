@@ -52,7 +52,7 @@ internal object ServerJson {
             put("threads", p.client.threads)
             put("streamsPerCred", p.client.streamsPerCred)
             put("useUdp", p.client.useUdp)
-            put("manualCaptcha", p.client.manualCaptcha)
+            put("bond", p.client.bond)
             put("localPort", p.client.localPort)
             put("debugMode", p.client.debugMode)
             put("useCarrierDns", p.client.useCarrierDns)
@@ -108,7 +108,7 @@ internal object ServerJson {
                 threads = cliO.optInt("threads", 12),
                 streamsPerCred = cliO.optInt("streamsPerCred", 6),
                 useUdp = cliO.optBoolean("useUdp", false),
-                manualCaptcha = cliO.optBoolean("manualCaptcha", false),
+                bond = cliO.optBoolean("bond", false),
                 localPort = cliO.optString("localPort", ClientConfig.DEFAULT_LOCAL_PORT),
                 debugMode = cliO.optBoolean("debugMode", false),
                 useCarrierDns = cliO.optBoolean("useCarrierDns", true),

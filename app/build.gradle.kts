@@ -115,6 +115,7 @@ dependencies {
     implementation(files(layout.projectDirectory.file("libs/freeturn.aar")))
 
     implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.webkit)
     implementation(libs.jsch)
     implementation(libs.bouncycastle)
     implementation(libs.kotlinx.coroutines.android)

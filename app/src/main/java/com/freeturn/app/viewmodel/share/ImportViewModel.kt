@@ -130,7 +130,10 @@ class ImportViewModel(
                 tunnelTransport = if (wgConf.isNotEmpty()) TunnelTransport.WIREGUARD
                 else TunnelTransport.NONE,
                 wireGuardConfig = wgConf,
-                clientId = link.clientId.trim()
+                clientId = link.clientId.trim(),
+                dnsMode = link.dnsMode.takeIf { it in DnsMode.VALUES } ?: DnsMode.AUTO,
+                customDns = DnsList.normalize(link.dnsServers),
+                localPort = link.listen.takeIf(HostPort::isValid) ?: ClientConfig.DEFAULT_LOCAL_PORT
             ),
             opts = ServerOpts(
                 obfProfile = link.obfProfile.ifBlank { ObfProfile.NONE },

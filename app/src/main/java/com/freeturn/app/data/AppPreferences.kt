@@ -13,6 +13,7 @@ import com.freeturn.app.data.server.Server
 import com.freeturn.app.data.server.ServerJson
 import com.freeturn.app.data.server.ServerOpts
 import com.freeturn.app.data.server.ServersSnapshot
+import com.freeturn.app.domain.proxy.VkAccountProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,6 +54,11 @@ class AppPreferences(context: Context) {
         val PROXY_DESIRED = booleanPreferencesKey("proxy_desired")
         val AUTO_CONNECT = booleanPreferencesKey("auto_connect")
         val CLEAN_EXIT = booleanPreferencesKey("clean_exit")
+        val REPORTED_PROCESS_EXITS = stringSetPreferencesKey("reported_process_exits")
+        val VK_ACCOUNT_NAME = stringPreferencesKey("vk_account_name")
+        val VK_ACCOUNT_SCREEN_NAME = stringPreferencesKey("vk_account_screen_name")
+        val VK_ACCOUNT_USER_ID = longPreferencesKey("vk_account_user_id")
+        val VK_ACCOUNT_AVATAR_PATH = stringPreferencesKey("vk_account_avatar_path")
     }
 
     // Намерение пользователя переживает смерть процесса, поэтому пишется своим scope:
@@ -132,6 +138,37 @@ class AppPreferences(context: Context) {
     // переживает и смерть процесса, и перезагрузку, поэтому без явного согласия открытие
     // приложения поднимало VPN, которого пользователь не просил (и отбирало tun у чужого).
     val autoConnectFlow: Flow<Boolean> = prefFlow { prefs -> prefs[AUTO_CONNECT] ?: false }
+
+    val vkAccountProfileFlow: Flow<VkAccountProfile> = prefFlow { prefs ->
+        VkAccountProfile(
+            displayName = prefs[VK_ACCOUNT_NAME].orEmpty(),
+            screenName = prefs[VK_ACCOUNT_SCREEN_NAME].orEmpty(),
+            userId = prefs[VK_ACCOUNT_USER_ID] ?: 0L,
+            avatarPath = prefs[VK_ACCOUNT_AVATAR_PATH].orEmpty(),
+        )
+    }.distinctUntilChanged()
+
+    suspend fun setVkAccountProfile(profile: VkAccountProfile) {
+        context.dataStore.edit { prefs ->
+            prefs[VK_ACCOUNT_NAME] = profile.displayName
+            prefs[VK_ACCOUNT_SCREEN_NAME] = profile.screenName
+            prefs[VK_ACCOUNT_USER_ID] = profile.userId
+            if (profile.avatarPath.isNotBlank()) {
+                prefs[VK_ACCOUNT_AVATAR_PATH] = profile.avatarPath
+            } else {
+                prefs.remove(VK_ACCOUNT_AVATAR_PATH)
+            }
+        }
+    }
+
+    suspend fun clearVkAccountProfile() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(VK_ACCOUNT_NAME)
+            prefs.remove(VK_ACCOUNT_SCREEN_NAME)
+            prefs.remove(VK_ACCOUNT_USER_ID)
+            prefs.remove(VK_ACCOUNT_AVATAR_PATH)
+        }
+    }
 
     /** Не suspend: зовётся с путей, где вызывающий вот-вот умрёт (см. [desiredScope]). */
     fun setProxyDesired(desired: Boolean) {

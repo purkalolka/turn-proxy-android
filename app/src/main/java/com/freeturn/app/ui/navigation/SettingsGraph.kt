@@ -1,5 +1,7 @@
 package com.freeturn.app.ui.navigation
 
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
@@ -17,6 +19,8 @@ import com.freeturn.app.ui.screens.settings.ServersListScreen
 import com.freeturn.app.ui.screens.settings.SettingsScreen
 import com.freeturn.app.ui.screens.sshsetup.SshSetupScreen
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
+import com.freeturn.app.viewmodel.proxy.VkAuthViewModel
+import com.freeturn.app.viewmodel.server.ServerConfigViewModel
 import com.freeturn.app.viewmodel.server.ServerViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 
@@ -25,11 +29,17 @@ internal fun NavGraphBuilder.settingsGraph(
     navController: NavHostController,
     settingsViewModel: SettingsViewModel,
     proxyViewModel: ProxyViewModel,
+    vkAuthViewModel: VkAuthViewModel,
     serverViewModel: ServerViewModel
 ) {
     navigation<SettingsGraph>(startDestination = Settings) {
         composable<Settings> {
+            val vkAuth by vkAuthViewModel.state.collectAsStateWithLifecycle()
             SettingsScreen(
+                vkSessionActive = vkAuth.sessionActive,
+                vkDisplayName = vkAuth.profile.displayName,
+                vkAvatarPath = vkAuth.profile.avatarPath,
+                onOpenVkAccount = vkAuthViewModel::openAccountSheet,
                 onOpenServers = { navController.navigate(ServersList) },
                 onOpenApp = { navController.navigate(AppSettings) },
                 onOpenAdvanced = { navController.navigate(Advanced) },

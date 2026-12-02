@@ -63,23 +63,18 @@ class SettingsViewModel(
 
     private val appContext = context.applicationContext
 
-    val clientConfig: StateFlow<ClientConfig> = prefs.clientConfigFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ClientConfig())
-
-    val proxyListen: StateFlow<String> = prefs.proxyListenFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "0.0.0.0:56000")
-
-    val proxyConnect: StateFlow<String> = prefs.proxyConnectFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "127.0.0.1:40537")
-
-    val dynamicTheme: StateFlow<Boolean> = prefs.dynamicThemeFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
-
-    val nerdMode: StateFlow<Boolean> = prefs.nerdModeFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-
-    val serversSnapshot: StateFlow<ServersSnapshot> = prefs.serversSnapshot
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ServersSnapshot())
+    val dynamicTheme: StateFlow<Boolean> = prefs.dynamicThemeFlow.state(true)
+    val themeMode: StateFlow<String> =
+        prefs.themeModeFlow.state(ThemeMode.SYSTEM)
+    val amoled: StateFlow<Boolean> = prefs.amoledFlow.state(false)
+    val nerdMode: StateFlow<Boolean> = prefs.nerdModeFlow.state(true)
+    val privacyMode: StateFlow<Boolean> = prefs.privacyModeFlow.state(false)
+    val seasonalDecor: StateFlow<Boolean> = prefs.seasonalDecorFlow.state(true)
+    val autoConnect: StateFlow<Boolean> = prefs.autoConnectFlow.state(false)
+    val restartServerOnSwitch: StateFlow<Boolean> = prefs.restartServerOnSwitchFlow.state(false)
+    val hotspotProxyEnabled: StateFlow<Boolean> = prefs.hotspotProxyEnabledFlow.state(false)
+    val suppressUpdatePrompt: StateFlow<Boolean> = prefs.suppressUpdatePromptFlow.state(false)
+    val suppressTgPrompt: StateFlow<Boolean> = prefs.suppressTgPromptFlow.state(false)
 
     val updateState: StateFlow<UpdateState> = appUpdater.state
 

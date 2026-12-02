@@ -7,6 +7,9 @@ import com.freeturn.app.domain.share.LinkImportBus
 import com.freeturn.app.domain.proxy.ProxyEngine
 import com.freeturn.app.domain.proxy.ProxyOrchestrator
 import com.freeturn.app.domain.proxy.ProxyServiceLauncher
+import com.freeturn.app.domain.proxy.ProxyStore
+import com.freeturn.app.domain.proxy.VkSessionVerifier
+import com.freeturn.app.domain.proxy.VkVerifier
 import com.freeturn.app.service.AndroidProxyServiceLauncher
 import com.freeturn.app.domain.ssh.SSHManager
 import com.freeturn.app.domain.server.ServerSetupRepository
@@ -14,17 +17,23 @@ import com.freeturn.app.domain.share.ShareRepository
 import com.freeturn.app.domain.ssh.SshRepository
 import com.freeturn.app.viewmodel.share.ImportViewModel
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
+import com.freeturn.app.viewmodel.proxy.VkAuthViewModel
 import com.freeturn.app.viewmodel.server.ServerSetupViewModel
 import com.freeturn.app.viewmodel.server.ServerViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import com.freeturn.app.viewmodel.share.ShareViewModel
 import org.koin.android.ext.koin.androidContext
+import org.koin.core.module.dsl.viewModel
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
 
 val appModule = module {
     single { AppPreferences(androidContext()) }
-    single<ProxyServiceLauncher> { AndroidProxyServiceLauncher(androidContext(), get()) }
+    single { ProxyStore() }
+    single { PingMeter(androidContext()) }
+    single<VkVerifier> { VkSessionVerifier(androidContext()) }
+    single { ProxyLog(File(androidContext().filesDir, "logs")) }
+    single<ProxyServiceLauncher> { AndroidProxyServiceLauncher(androidContext(), get(), get()) }
     // Ядро одно на процесс: сессия переживает пересоздание сервиса.
     // noBackupFilesDir: состояние ядра приватное и не должно уезжать в облачный бэкап.
     single { ProxyEngine(androidContext().noBackupFilesDir.absolutePath) }
@@ -42,6 +51,7 @@ val appModule = module {
     single { LinkImportBus() }
 
     viewModelOf(::ProxyViewModel)
+    viewModel { VkAuthViewModel(get(), get(), get(), get(), get()) }
     viewModelOf(::ServerViewModel)
     viewModelOf(::SettingsViewModel)
     viewModelOf(::ServerSetupViewModel)

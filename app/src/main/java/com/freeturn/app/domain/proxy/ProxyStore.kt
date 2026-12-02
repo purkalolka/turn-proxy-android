@@ -28,17 +28,21 @@ object ProxyStore {
     private val _status = MutableStateFlow(ProxyStatus())
     val status: StateFlow<ProxyStatus> = _status.asStateFlow()
 
-    private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
-    val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
+    /** Наличие сохранённой веб-сессии VK (обновляется при прогреве, входе, выходе и ротации кук). */
+    private val _vkSessionActive = MutableStateFlow(false)
+    val vkSessionActive: StateFlow<Boolean> = _vkSessionActive.asStateFlow()
 
-    private val logSeq = AtomicLong(0)
-    private val logBuffer = ArrayDeque<LogEntry>()
-    private val flushScheduled = AtomicBoolean(false)
-    // Пишется из UI, читается из горутин Go.
-    @Volatile private var logsEnabled = true
-    // Ставится один раз на старте процесса; store живёт вне графа DI.
-    @Volatile private var file: LogFile? = null
-    private val captchaSeq = AtomicLong(0)
+    // Ошибка именно ОТ ЯДРА, а не любая красная фаза: fail() зовут и снаружи сессии
+    // (отказ от VPN-согласия в трамплине, отлуп startForegroundService), а хост по такой
+    // ошибке сворачивал бы живую чужую сессию. Id сессии - ошибка из буфера могла
+    // дождаться сборщика уже после рестарта.
+    private val _coreErrors = MutableSharedFlow<CoreError>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val coreErrors: SharedFlow<CoreError> = _coreErrors.asSharedFlow()
+
+    private val authPromptSeq = AtomicLong(0)
     // Поколение показанной ошибки: таймер гасит только свою. Ошибки приходят из горутин
     // Go, сервиса и UI - хранить Job и отменять его было гонкой, а ошибку от ядра,
     // пришедшую следом за fail(), чужой таймер сбрасывал досрочно.
@@ -82,7 +86,15 @@ object ProxyStore {
             } else {
                 it.connectedSince
             }
-            it.copy(phase = phase, active = active, total = total, error = error, connectedSince = connected)
+            val keepAuth = phase == ProxyPhase.AuthRequired
+            it.copy(
+                phase = phase,
+                active = active,
+                total = total,
+                error = error,
+                connectedSince = connected,
+                authRequired = if (keepAuth) it.authRequired else false
+            )
         }
     }
 
@@ -91,62 +103,27 @@ object ProxyStore {
         _status.update { it.copy(rxRate = 0, txRate = 0) }
     }
 
-    fun setMetrics(active: Int, total: Int, rxRate: Long, txRate: Long, tunnelUp: Boolean) {
+    fun setVkSessionActive(active: Boolean) {
+        _vkSessionActive.value = active
+    }
+
+    /** Ядро запросило вход в учётную запись VK (нет кук или сессия истекла). */
+    fun requestVkAuth() {
+        _vkSessionActive.value = false
         _status.update {
-            it.copy(active = active, total = total, rxRate = rxRate, txRate = txRate, tunnelUp = tunnelUp)
+            it.copy(
+                authRequired = true,
+                authPromptId = authPromptSeq.incrementAndGet()
+            )
         }
     }
 
-    /** Пустой [url] - капча снята. Фазу ведёт ядро, здесь только адрес окна. */
-    fun setCaptcha(url: String) {
-        _status.update {
-            if (url.isBlank()) it.copy(captchaUrl = "")
-            else it.copy(captchaUrl = url, captchaId = captchaSeq.incrementAndGet())
-        }
+    /** Запрос входа закрыт пользователем или сессия уже передана ядру. */
+    fun dismissVkAuthPrompt() {
+        _status.update { it.copy(authRequired = false) }
     }
 
-    fun setLogsEnabled(enabled: Boolean) {
-        logsEnabled = enabled
-    }
-
-    fun attachFile(logFile: LogFile) {
-        file = logFile
-    }
-
-    /** Собирает лог в [target] для отправки; false - писать было нечего. */
-    fun exportLogFile(target: java.io.File): Boolean = file?.export(target) ?: false
-
-    fun log(message: String, level: LogLevel = LogLevel.Event) {
-        // Файл ведём всегда: он нужен ровно тогда, когда экран логов был выключен, а
-        // разбирать отвал уже поздно. Флаг гасит только вывод в UI.
-        file?.append(message, level)
-        if (!logsEnabled) return
-        val entry = LogEntry(logSeq.getAndIncrement(), message, level)
-        synchronized(logBuffer) {
-            logBuffer.addLast(entry)
-            while (logBuffer.size > MAX_LOG_LINES) logBuffer.removeFirst()
-        }
-        scheduleFlush()
-    }
-
-    /** Только экран: файл ведёт историю через рестарты, ради которой он и заведён. */
-    fun clearLogs() {
-        synchronized(logBuffer) { logBuffer.clear() }
-        _logs.value = emptyList()
-    }
-
-    /** Явное действие пользователя - единственное, что стирает файл. */
-    fun clearLogFile() {
-        clearLogs()
-        file?.clear()
-    }
-
-    /**
-     * Ядро сыплет строками пачками из своих горутин: публикуем срез не чаще
-     * [LOG_FLUSH_MS]. Флаг снимается до публикации - строка следом закажет новый флаш.
-     */
-    private fun scheduleFlush() {
-        if (!flushScheduled.compareAndSet(false, true)) return
+    private fun scheduleErrorReset(generation: Long) {
         scope.launch {
             delay(LOG_FLUSH_MS)
             flushScheduled.set(false)

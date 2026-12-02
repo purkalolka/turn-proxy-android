@@ -21,7 +21,6 @@ data class FreeturnLink(
     val listen: String = "",
     val dnsMode: String = "",
     val dnsServers: String = "",
-    val manualCaptcha: Boolean = false,
     /** ARQ tcp-режима; null - у получателя останется дефолт ядра. */
     val kcp: KcpProfile? = null,
     val name: String = "",
@@ -46,7 +45,6 @@ data class FreeturnLink(
         if (listen.isNotEmpty()) sb.field("listen", jsonString(listen))
         if (dnsMode.isNotEmpty()) sb.field("dns", jsonString(dnsMode))
         if (dnsServers.isNotEmpty()) sb.field("dnss", jsonString(dnsServers))
-        if (manualCaptcha) sb.field("mcap", "true")
         if (kcp != null) sb.field("kcp", kcpJson(kcp))
         if (name.isNotEmpty()) sb.field("name", jsonString(name))
         if (vkLink.isNotEmpty()) sb.field("vk", jsonString(vkLink))
@@ -88,7 +86,6 @@ data class FreeturnLink(
                 listen = o.optString("listen"),
                 dnsMode = o.optString("dns"),
                 dnsServers = o.optString("dnss"),
-                manualCaptcha = o.optBoolean("mcap", false),
                 kcp = o.optJSONObject("kcp")?.let(::parseKcp),
                 name = o.optString("name"),
                 vkLink = o.optString("vk"),

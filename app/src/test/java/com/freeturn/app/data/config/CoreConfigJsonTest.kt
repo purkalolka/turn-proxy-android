@@ -142,6 +142,13 @@ class CoreConfigJsonTest {
     }
 
     @Test
+    fun vkBlockMatchesCoreSchemaWithoutCaptchaFields() {
+        val vk = parse(base)["vk"]!!.jsonObject
+        assertEquals(setOf("links", "streamsPerCred", "platform"), vk.keys)
+        assertEquals(CoreConfigJson.PLATFORM_MOBILE, vk["platform"]!!.jsonPrimitive.content)
+    }
+
+    @Test
     fun nonPositiveCountsFallBackToDefaults() {
         val o = parse(base.copy(threads = 0, streamsPerCred = 0))
         assertEquals(

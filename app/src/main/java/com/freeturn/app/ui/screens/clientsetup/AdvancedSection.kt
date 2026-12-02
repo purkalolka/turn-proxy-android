@@ -19,15 +19,12 @@ import com.freeturn.app.ui.components.SettingsSwitchRow
 import com.freeturn.app.ui.util.redact
 
 /**
- * "Дополнительно": транспорт TURN (tcp/udp, ортогонален режиму туннеля), ручная капча,
- * альтернативный TURN-узел.
+ * "Дополнительно": транспорт TURN (tcp/udp, ортогонален режиму туннеля) и альтернативный TURN-узел.
  */
 @Composable
 internal fun AdvancedSection(
     useUdp: Boolean,
     onUseUdp: (Boolean) -> Unit,
-    manualCaptcha: Boolean,
-    onManualCaptcha: (Boolean) -> Unit,
     magicSwitch: Boolean,
     onMagicSwitch: (Boolean) -> Unit,
     magicTurn: String,
@@ -55,15 +52,6 @@ internal fun AdvancedSection(
                 ) { Text(stringResource(R.string.udp)) }
             }
         }
-    }
-
-    SettingsCard {
-        SettingsSwitchRow(
-            title = stringResource(R.string.manual_captcha),
-            subtitle = stringResource(R.string.manual_captcha_desc),
-            checked = manualCaptcha,
-            onCheckedChange = onManualCaptcha
-        )
     }
 
     // Альтернативный TURN-узел - свитч + адрес (раскрывается при включении).
