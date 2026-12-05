@@ -7,11 +7,8 @@ on:
     branches: [main, migration/android-core-5.1-mvp]
   workflow_dispatch:
     inputs:
-      core_run:
-        description: ID of a successful FreeTurn Core migration CI run in the owner fork
-        type: string
       core_sha:
-        description: Expected full source SHA of that core run
+        description: Full commit SHA of a test core in purkalolka/free-turn-proxy
         type: string
 
 permissions:
@@ -22,7 +19,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  core:
+    if: github.ref_name == 'migration/android-core-5.1-mvp' || github.head_ref == 'migration/android-core-5.1-mvp' || inputs.core_sha != ''
+    uses: purkalolka/free-turn-proxy/.github/workflows/migration-artifacts.yml@a5bc397d4aec5dc31d8b6064f26908fa7ec1d46f
+    with:
+      core_sha: ${{ inputs.core_sha || 'a5bc397d4aec5dc31d8b6064f26908fa7ec1d46f' }}
+
   verify:
+    needs: core
+    if: '!cancelled() && (needs.core.result == ''success'' || needs.core.result == ''skipped'')'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -31,33 +36,45 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
+        with:
+          packages: "platforms;android-37.0 build-tools;36.0.0"
+      - name: Download migration core built in this run
+        if: needs.core.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: freeturn-migration-core
+          path: ${{ runner.temp }}/freeturn-core
       - name: Verify and build
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CORE_RUN: ${{ inputs.core_run }}
-          CORE_SHA: ${{ inputs.core_sha }}
+          CORE_BUILT: ${{ needs.core.result == 'success' }}
+          CORE_SHA: ${{ inputs.core_sha || 'a5bc397d4aec5dc31d8b6064f26908fa7ec1d46f' }}
         run: |
-          set -euo pipefail
+          set -u
           args=()
-          if [[ -n "$CORE_RUN" || -n "$CORE_SHA" ]]; then
-            [[ "$CORE_RUN" =~ ^[0-9]+$ && "$CORE_SHA" =~ ^[0-9a-f]{40}$ ]]
-            repo=purkalolka/free-turn-proxy
-            meta=$(gh run view "$CORE_RUN" --repo "$repo" --json conclusion,headSha)
-            jq -e --arg sha "$CORE_SHA" '.headSha == $sha and .conclusion == "success"' <<< "$meta"
-            bundle=$(mktemp -d)
-            gh run download "$CORE_RUN" --repo "$repo" --name freeturn-migration-core --dir "$bundle"
+          if [[ "$CORE_BUILT" == true ]]; then
+            bundle="$RUNNER_TEMP/freeturn-core"
             [[ "$(cat "$bundle/source-sha.txt")" == "$CORE_SHA" ]]
             mkdir -p app/libs
             cp "$bundle/freeturn.aar" "$bundle/install.sh" "$bundle/checksums.txt" app/libs/
             args+=(-PfreeturnAar=local)
           fi
           bash gradlew "${args[@]}" testDebugUnitTest lintDebug assembleDebug assembleRelease
-          find app/build/outputs/apk -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > apk-checksums.txt
+      - name: Verify APKs
+        shell: bash
+        run: |
+          mapfile -d '' apks < <(find app/build/outputs/apk -type f -name '*.apk' -print0 | sort -z)
+          test "${#apks[@]}" -gt 0
+          for apk in "${apks[@]}"; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          done
+          sha256sum "${apks[@]}" > apk-checksums.txt
       - uses: actions/upload-artifact@v7.0.1
         with:
           name: android-migration-build
+          if-no-files-found: error
           path: |
             app/build/outputs/apk/**/*.apk
             app/build/reports/
