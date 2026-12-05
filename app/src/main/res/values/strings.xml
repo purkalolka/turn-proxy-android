@@ -656,4 +656,7 @@
     <string name="proxy_pin_mismatch">Отпечаток DTLS-сертификата сервера не совпадает с сохранённым.</string>
     <string name="proxy_server_upgrade">Сервер не подтвердил Client ID. Проверьте версию сервера FreeTurn.</string>
     <string name="proxy_invalid_provider_link">Ссылка не подходит для выбранного провайдера.</string>
+    <string name="notif_vpn_interrupted_title">В VPN потеряно соединение</string>
+    <string name="notif_vpn_interrupted_desc">VPN отключён. Android может возобновить прямое подключение.</string>
+    <string name="proxy_connection_timeout">Сервер или провайдер не ответил вовремя.</string>
 </resources>

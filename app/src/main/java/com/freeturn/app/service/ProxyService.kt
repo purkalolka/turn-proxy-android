@@ -393,6 +393,7 @@ class ProxyService : VpnService() {
     private suspend fun observeCoreErrors() {
         store.coreErrors.collect { error ->
             if (!isCurrent(error.session)) return@collect
+            if (tunnelMode) notifier.showVpnFailure()
             shutdown("ошибка ядра: ${error.message}")
             stopSelf(lastStartId)
         }

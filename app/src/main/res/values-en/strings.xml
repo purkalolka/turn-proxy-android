@@ -624,4 +624,7 @@
     <string name="proxy_pin_mismatch">The server DTLS certificate does not match the saved fingerprint.</string>
     <string name="proxy_server_upgrade">The server did not acknowledge the client ID. Check the FreeTurn server version.</string>
     <string name="proxy_invalid_provider_link">This invite does not match the selected provider.</string>
+    <string name="notif_vpn_interrupted_title">VPN connection interrupted</string>
+    <string name="notif_vpn_interrupted_desc">VPN stopped. Android may resume direct network access.</string>
+    <string name="proxy_connection_timeout">The server or provider timed out.</string>
 </resources>

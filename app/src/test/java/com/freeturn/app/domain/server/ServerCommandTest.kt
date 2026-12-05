@@ -56,9 +56,10 @@ class ServerCommandTest {
     @Test
     fun `apply update flags go after config`() {
         val opts = ApplyOptions(method = ServerMethod.DOCKER, backend = ServerBackend.NEW, listenPort = 56000)
-        assertEquals(opts.toArgv(), ServerCommand.Apply(opts).toArgv())
+        val pinnedArgs = opts.toArgv() + "--version=v5.1.0-p1"
+        assertEquals(pinnedArgs, ServerCommand.Apply(opts).toArgv())
         assertEquals(
-            opts.toArgv() + listOf("--update", "--bin=/tmp/freeturn-server.x"),
+            pinnedArgs + listOf("--update", "--bin=/tmp/freeturn-server.x"),
             ServerCommand.Apply(opts, update = true, bin = "/tmp/freeturn-server.x").toArgv()
         )
     }

@@ -29,6 +29,7 @@ class ProxyNotifier(private val service: Service) {
     companion object {
         const val NOTIF_ID_FG = 1
         private const val NOTIF_ID_AUTH = 2
+        private const val NOTIF_ID_FAILURE = 3
         private const val CHANNEL_PROXY = "ProxyChannel"
         private const val CHANNEL_AUTH = "AuthChannel"
         private const val TRAFFIC_NOTIFY_MS = 2_000L
@@ -89,6 +90,9 @@ class ProxyNotifier(private val service: Service) {
 
     @Synchronized
     fun update(status: ProxyStatus, tunnelMode: Boolean, provider: String?) {
+        if (tunnelMode && status.phase == ProxyPhase.Connected) {
+            NotificationManagerCompat.from(service).cancel(NOTIF_ID_FAILURE)
+        }
         val needsAuth = status.authRequired || status.phase == ProxyPhase.AuthRequired
         if (needsAuth) showAuthAlert() else cancelAuthAlert()
         if (status.phase != ProxyPhase.Connected || !tunnelMode) traffic = null
@@ -198,6 +202,19 @@ class ProxyNotifier(private val service: Service) {
                 .setSmallIcon(R.drawable.ic_freeturn)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true)
+                .setContentIntent(openApp)
+                .build()
+        )
+    }
+
+    fun showVpnFailure() {
+        notify(
+            NOTIF_ID_FAILURE,
+            NotificationCompat.Builder(service, CHANNEL_PROXY)
+                .setContentTitle(service.getString(R.string.notif_vpn_interrupted_title))
+                .setContentText(service.getString(R.string.notif_vpn_interrupted_desc))
+                .setSmallIcon(R.drawable.ic_freeturn)
                 .setAutoCancel(true)
                 .setContentIntent(openApp)
                 .build()

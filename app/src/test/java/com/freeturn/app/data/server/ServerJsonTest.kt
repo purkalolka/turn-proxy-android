@@ -9,6 +9,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ServerJsonTest {
+    @Test
+    fun `owner profile migration preserves link server settings and pin`() {
+        val raw = """[{"id":"old","name":"Saved","client":{"serverAddress":"host:56000",
+            "vkLink":"https://vk.ru/call/join/fixture","provider":"vk","fingerprint":"sha256:${"a".repeat(64)}",
+            "splitTunnelMode":"include","splitTunnelApps":"test.app"},
+            "opts":{"obfProfile":"rtpopus","obfKey":"${"b".repeat(64)}"}}]"""
+        val saved = ServerJson.decodeList(raw).single()
+        assertEquals("https://vk.ru/call/join/fixture", saved.client.callLink)
+        assertEquals("host:56000", saved.client.serverAddress)
+        assertEquals("sha256:${"a".repeat(64)}", saved.client.dtlsFingerprint)
+        assertEquals("test.app", saved.client.splitTunnelApps)
+        assertEquals("b".repeat(64), saved.opts.obfKey)
+        assertEquals(true, saved.client.requiresVkAccount)
+        assertEquals(saved, ServerJson.decodeList(ServerJson.encodeList(listOf(saved))).single())
+    }
+
 
     @Test
     fun `relay selection and both links survive reload of legacy workspace profile`() {

@@ -351,6 +351,7 @@ private fun StatusLabel(status: ProxyStatus, reducedMotion: Boolean) {
             "CAPTCHA_REQUIRED" in status.error -> stringResource(R.string.proxy_workspace_captcha)
             "CERTIFICATE_PIN_MISMATCH" in status.error -> stringResource(R.string.proxy_pin_mismatch)
             "server did not acknowledge client ID" in status.error -> stringResource(R.string.proxy_server_upgrade)
+            "NETWORK_TIMEOUT" in status.error -> stringResource(R.string.proxy_connection_timeout)
             "INVALID_LINK" in status.error -> stringResource(R.string.proxy_invalid_provider_link)
             else -> status.error.ifBlank { stringResource(R.string.notif_proxy_connect_error) }
         }
