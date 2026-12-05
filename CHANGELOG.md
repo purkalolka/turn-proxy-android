@@ -1,5 +1,12 @@
 # Changelog
 
+## 6.0.0-mvp.1
+
+- VK Calls с авторизацией и гостевой VK WorkSpace через собственное ядро 5.1.0-p1.
+- Обновление сохраняет старые ссылки VK, серверы, правила маршрутизации и сохранённый DTLS pin.
+- AAR и установщик сервера проверяются по SHA-256. Сессия VK хранится с Android Keystore.
+
+
 ## [4.3.0](https://github.com/samosvalishe/turn-proxy-android/compare/v4.2.0...v4.3.0) (2026-08-25)
 
 
