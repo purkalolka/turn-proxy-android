@@ -521,6 +521,9 @@ private fun VkLoginWebView(
             view.stopLoading()
             view.loadUrl("about:blank")
             view.destroy()
+            CookieManager.getInstance().let { cookies ->
+                cookies.removeAllCookies { cookies.flush() }
+            }
         }
     )
 }
