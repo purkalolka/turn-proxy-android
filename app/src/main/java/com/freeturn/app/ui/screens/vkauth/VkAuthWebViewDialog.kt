@@ -20,9 +20,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.webkit.UserAgentMetadata
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
 import androidx.activity.compose.BackHandler
 import com.freeturn.app.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
@@ -388,7 +385,6 @@ private fun VkLoginWebView(
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.allowContentAccess = false
                 settings.allowFileAccess = false
-                applyChromeClientIdentity(settings)
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -526,76 +522,6 @@ private fun VkLoginWebView(
             }
         }
     )
-}
-
-@Suppress("DEPRECATION")
-private fun applyChromeClientIdentity(settings: WebSettings) {
-    val existingMetadata = if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
-        runCatching { WebSettingsCompat.getUserAgentMetadata(settings) }.getOrNull()
-    } else {
-        null
-    }
-
-    val rawUa = settings.userAgentString
-    val cleanUa = sanitizeWebViewUserAgent(rawUa)
-    settings.userAgentString = cleanUa
-    if (BuildConfig.DEBUG) {
-        Log.d(VK_LOG_TAG, "UA raw=$rawUa")
-        Log.d(VK_LOG_TAG, "UA clean=$cleanUa")
-    }
-
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-        try {
-            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
-        } catch (_: Exception) {
-        }
-    }
-
-    if (existingMetadata != null) {
-        try {
-            val (major, full) = extractChromeVersion(cleanUa) ?: ("146" to "146.0.0.0")
-            val updatedBrands = existingMetadata.brandVersionList
-                .map { bv ->
-                    if (bv.brand.equals("Android WebView", ignoreCase = true)) {
-                        UserAgentMetadata.BrandVersion.Builder(bv)
-                            .setBrand("Google Chrome")
-                            .build()
-                    } else {
-                        bv
-                    }
-                }
-                .ifEmpty {
-                    listOf(
-                        UserAgentMetadata.BrandVersion.Builder()
-                            .setBrand("Google Chrome")
-                            .setMajorVersion(major)
-                            .setFullVersion(full)
-                            .build(),
-                        UserAgentMetadata.BrandVersion.Builder()
-                            .setBrand("Chromium")
-                            .setMajorVersion(major)
-                            .setFullVersion(full)
-                            .build(),
-                        UserAgentMetadata.BrandVersion.Builder()
-                            .setBrand("Not)A;Brand")
-                            .setMajorVersion("24")
-                            .setFullVersion("24.0.0.0")
-                            .build(),
-                    )
-                }
-            val metadata = UserAgentMetadata.Builder(existingMetadata)
-                .setBrandVersionList(updatedBrands)
-                .setMobile(true)
-                .setPlatform("Android")
-                .build()
-            WebSettingsCompat.setUserAgentMetadata(settings, metadata)
-            if (BuildConfig.DEBUG) {
-                val brands = updatedBrands.joinToString { "${it.brand}/${it.majorVersion}" }
-                Log.d(VK_LOG_TAG, "UA metadata applied brands=[$brands]")
-            }
-        } catch (_: Exception) {
-        }
-    }
 }
 
 private const val VK_LOG_TAG = "VkAuthWebView"

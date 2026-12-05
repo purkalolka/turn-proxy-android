@@ -1,5 +1,6 @@
 package com.freeturn.app.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.drawable.Icon
@@ -67,6 +68,7 @@ class ProxyTileService : TileService(), KoinComponent {
     }
 
     /** PendingIntent-перегрузка появилась только в API 34, ниже другого способа свернуть шторку нет. */
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     @Suppress("DEPRECATION")
     private fun startActivityAndCollapseLegacy(intent: Intent) = startActivityAndCollapse(intent)
 

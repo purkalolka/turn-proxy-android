@@ -69,6 +69,7 @@ fun HomeScreen(
     onAddServer: () -> Unit
 ) {
     val context = LocalContext.current
+    val pingOutside = stringResource(com.freeturn.app.R.string.ping_outside)
     val status by proxyViewModel.status.collectAsStateWithLifecycle()
     val vkAuth by vkAuthViewModel.state.collectAsStateWithLifecycle()
     val traffic by proxyViewModel.traffic.collectAsStateWithLifecycle()
@@ -235,9 +236,7 @@ fun HomeScreen(
                             onPingOutside = {
                                 scope.launch {
                                     snackbarHostState.currentSnackbarData?.dismiss()
-                                    snackbarHostState.showSnackbar(
-                                        context.getString(com.freeturn.app.R.string.ping_outside)
-                                    )
+                                    snackbarHostState.showSnackbar(pingOutside)
                                 }
                             },
                             modifier = Modifier
