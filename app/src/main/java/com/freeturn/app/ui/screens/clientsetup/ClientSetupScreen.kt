@@ -121,9 +121,8 @@ fun ClientSetupScreen(
         if (!fieldsDirty) return@LaunchedEffect
         delay(600)
         clientEdit { current ->
-            current.copy(
+            current.withCallLink(callLink).copy(
                 serverAddress = serverAddress.trim(),
-                vkLink        = vkLink.trim(),
                 threads       = threads.roundToInt(),
                 streamsPerCred = streamsPerCred.roundToInt(),
                 localPort     = localPort.trim(),

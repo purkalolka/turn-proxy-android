@@ -333,6 +333,11 @@ class ProxyEngine(private val stateDir: String) {
      * а его хвост не должен оживлять выключённый UI.
      */
     private inner class CoreEventSink : EventSink {
+        override fun onCaptcha(url: String, manual: Boolean) {
+            if (running == 0L) return
+            store.setCaptcha(url)
+        }
+
 
         override fun onState(state: String, streams: Long, total: Long, errMsg: String) {
             if (running == 0L) return

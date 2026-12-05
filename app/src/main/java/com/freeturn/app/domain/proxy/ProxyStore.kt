@@ -17,11 +17,12 @@ import java.util.concurrent.atomic.AtomicLong
  * Состояние прокси между сервисом (пишет) и UI (читает). Process-global object:
  * сервис живёт вне графа DI, а состояние переживает его пересоздание.
  */
-object ProxyStore {
+class ProxyStore {
+    private val captchaSeq = AtomicLong(0)
+    fun setCaptcha(url: String) {
+        _status.update { it.copy(captchaUrl = url, captchaId = captchaSeq.incrementAndGet()) }
+    }
 
-    private const val MAX_LOG_LINES = 200
-    private const val LOG_FLUSH_MS = 120L
-    private const val ERROR_RESET_MS = 4_000L
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
