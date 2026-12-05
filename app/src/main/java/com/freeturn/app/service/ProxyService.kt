@@ -223,7 +223,7 @@ class ProxyService : VpnService() {
             fail(getString(R.string.proxy_error_config_rejected, e.detail()))
             return
         }
-        log.add("Команда: ${CoreCommand.redact(argv, prefs.privacyModeFlow.first())}")
+        log.add("Команда: ${CoreCommand.redact(argv, privacy = true)}")
 
         if (!isCurrent(session)) return
 
