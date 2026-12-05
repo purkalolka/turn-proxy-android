@@ -9,6 +9,15 @@ import java.util.Base64
 
 class FreeturnLinkTest {
 
+    @Test
+    fun `bond round trip matches Go wire fields`() {
+        val link = FreeturnLink(provider = "vk", peer = "1.2.3.4:56000", mode = "tcp", bond = true)
+        val json = String(Base64.getUrlDecoder().decode(link.encode().removePrefix("freeturn://")), Charsets.UTF_8)
+        assertEquals("""{"v":1,"provider":"vk","peer":"1.2.3.4:56000","mode":"tcp","bond":true}""", json)
+        assertEquals(link, FreeturnLink.parse(link.encode()).getOrThrow())
+        assertFalse(FreeturnLink.parse(goldenMinimal).getOrThrow().bond)
+    }
+
     /** Ссылка из docs/uri.md Go-репо: {"v":1,"provider":"vk","peer":"1.2.3.4:56000"}. */
     private val goldenMinimal = "freeturn://eyJ2IjoxLCJwcm92aWRlciI6InZrIiwicGVlciI6IjEuMi4zLjQ6NTYwMDAifQ"
 
@@ -63,6 +72,7 @@ class FreeturnLinkTest {
             kcp = KcpProfile.MOBILE,
             obfProfile = "rtpopus",
             obfKey = "00".repeat(32),
+            obfTimingMs = 20,
             n = 10,
             streamsPerCred = 6,
             clientId = "cid-1",
@@ -70,10 +80,29 @@ class FreeturnLinkTest {
             dnsMode = "doh",
             dnsServers = "8.8.8.8,8.8.4.4",
             name = "Тест Юзер",
-            vkLink = "https://vk.com/call/abc",
+            callLink = "https://call.example/call/abc",
             wgConf = wgConf
         )
         assertEquals(original, FreeturnLink.parse(original.encode()).getOrThrow())
+    }
+
+    @Test
+    fun `timing and call link follow go field order`() {
+        val goldenJson = """{"v":1,"provider":"vk","peer":"1.2.3.4:56000","obf":"rtpopus",""" +
+            """"key":"${"00".repeat(32)}","timing":20,"name":"Papa","vk":"https://call.example/call/join/x"}"""
+        val golden = "freeturn://" + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(goldenJson.toByteArray(Charsets.UTF_8))
+
+        val link = FreeturnLink(
+            provider = "vk",
+            peer = "1.2.3.4:56000",
+            obfProfile = "rtpopus",
+            obfKey = "00".repeat(32),
+            obfTimingMs = 20,
+            name = "Papa",
+            callLink = "https://call.example/call/join/x"
+        )
+        assertEquals(golden, link.encode())
     }
 
     @Test

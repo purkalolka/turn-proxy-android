@@ -14,6 +14,7 @@ import android.text.format.Formatter
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.freeturn.app.R
+import com.freeturn.app.data.config.Provider
 import com.freeturn.app.domain.proxy.ProxyPhase
 import com.freeturn.app.domain.proxy.ProxyStatus
 import com.freeturn.app.domain.proxy.TrafficStats
@@ -63,6 +64,9 @@ class ProxyNotifier(private val service: Service) {
     private var authAlertShown = false
     private var traffic: TrafficStats? = null
     private var trafficNotifiedAt = 0L
+    private val powerManager: PowerManager? by lazy {
+        service.getSystemService(PowerManager::class.java)
+    }
 
     private val openApp: PendingIntent? by lazy {
         service.packageManager.getLaunchIntentForPackage(service.packageName)?.let {
@@ -80,7 +84,8 @@ class ProxyNotifier(private val service: Service) {
     }
 
     /** Первая нотификация для `startForeground` - до неё сессии ещё нет. */
-    fun build(): Notification = build(ProxyStatus(phase = ProxyPhase.Connecting), tunnelMode = false)
+    fun build(): Notification =
+        build(ProxyStatus(phase = ProxyPhase.Connecting), tunnelMode = false, provider = null)
 
     @Synchronized
     fun update(status: ProxyStatus, tunnelMode: Boolean, provider: String?) {
@@ -95,10 +100,38 @@ class ProxyNotifier(private val service: Service) {
             return
         }
         shown = status
-        notify(NOTIF_ID_FG, build(status, tunnelMode))
+        shownTunnelMode = tunnelMode
+        shownProvider = provider
+        notify(NOTIF_ID_FG, build(status, tunnelMode, provider))
     }
 
-    private fun build(status: ProxyStatus, tunnelMode: Boolean): Notification {
+    /** Скорость и трафик в нотификацию: не чаще раза в 2 с, при изменениях и при включённом экране. */
+    @Synchronized
+    fun updateTraffic(stats: TrafficStats) {
+        val status = shown ?: return
+        if (status.phase != ProxyPhase.Connected || !shownTunnelMode) return
+        if (stats == traffic) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - trafficNotifiedAt < TRAFFIC_NOTIFY_MS) return
+        if (powerManager?.isInteractive == false) return
+        traffic = stats
+        trafficNotifiedAt = now
+        notify(NOTIF_ID_FG, build(status, shownTunnelMode, shownProvider))
+    }
+
+    /** Убирает скорость и трафик из нотификации (при выключении опции на лету). */
+    @Synchronized
+    fun clearTraffic() {
+        val hadTraffic = traffic != null
+        traffic = null
+        trafficNotifiedAt = 0L
+        val status = shown ?: return
+        if (hadTraffic) {
+            notify(NOTIF_ID_FG, build(status, shownTunnelMode, shownProvider))
+        }
+    }
+
+    private fun build(status: ProxyStatus, tunnelMode: Boolean, provider: String?): Notification {
         val connected = status.phase == ProxyPhase.Connected
         val title = when {
             connected && tunnelMode -> service.getString(R.string.tunnel_active)
@@ -108,19 +141,41 @@ class ProxyNotifier(private val service: Service) {
                 service.getString(R.string.notif_auth_required_title)
             else -> service.getString(R.string.notif_proxy_connecting)
         }
-        // Сразу после коннекта метрик ещё нет (поллер тикает раз в 2 с) - строка была бы пустой.
-        val details = listOfNotNull(streamsText(status), speedText(status))
-            .takeIf { connected && it.isNotEmpty() }
-            ?.joinToString(" • ")
-            ?: service.getString(R.string.notif_proxy_title)
-        return NotificationCompat.Builder(service, CHANNEL_PROXY)
+        // direct - всегда один поток: счётчик там ничего не сообщает.
+        val streams = streamsText(status)?.takeIf { connected && provider != Provider.DIRECT }
+        val details = listOfNotNull(providerText(provider), streams)
+            .joinToString(" · ")
+            .ifEmpty { service.getString(R.string.notif_proxy_title) }
+        val stats = traffic?.takeIf { connected && tunnelMode }
+        val speed = stats?.let {
+            service.getString(R.string.traffic_speed, size(it.rxRate), size(it.txRate))
+        }
+        val total = stats?.let {
+            service.getString(R.string.traffic_total, size(it.rxTotal), size(it.txTotal))
+        }
+        val builder = NotificationCompat.Builder(service, CHANNEL_PROXY)
             .setContentTitle(title)
-            .setContentText(details)
-            .setSmallIcon(android.R.drawable.ic_menu_preferences)
+            .setContentText(listOfNotNull(speed, details).joinToString(" · "))
+            .setSmallIcon(R.drawable.ic_freeturn)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openApp)
             .addAction(0, service.getString(R.string.notif_proxy_stop_action), stopAction)
-            .build()
+        if (speed != null && total != null) {
+            builder.setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText(listOf(details, speed, total).joinToString("\n"))
+            )
+        }
+        return builder.build()
+    }
+
+    private fun size(bytes: Long): String = Formatter.formatFileSize(service, bytes)
+
+    private fun providerText(provider: String?): String? = when (provider) {
+        Provider.RELAY -> service.getString(R.string.provider_relay)
+        Provider.DIRECT -> service.getString(R.string.provider_direct)
+        else -> null
     }
 
     private fun streamsText(status: ProxyStatus): String? =
@@ -130,16 +185,6 @@ class ProxyNotifier(private val service: Service) {
             status.active,
             status.total
         ) else null
-
-    private fun speedText(status: ProxyStatus): String? =
-        if (status.rxRate == 0L && status.txRate == 0L) null
-        else "↓ ${rate(status.rxRate)} ↑ ${rate(status.txRate)}"
-
-    private fun rate(bytes: Long): String = when {
-        bytes < 1024 -> "$bytes B/s"
-        bytes < 1024 * 1024 -> "${bytes / 1024} KB/s"
-        else -> String.format(Locale.US, "%.1f MB/s", bytes / (1024f * 1024f))
-    }
 
     /** Дедуп: пока предыдущий алерт не закрыт - повторно не шумим. */
     private fun showAuthAlert() {

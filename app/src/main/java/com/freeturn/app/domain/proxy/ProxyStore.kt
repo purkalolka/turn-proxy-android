@@ -4,26 +4,28 @@ import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Состояние прокси между сервисом (пишет) и UI (читает). Process-global object:
- * сервис живёт вне графа DI, а состояние переживает его пересоздание.
+ * Состояние прокси: пишут ядро ([ProxyEngine]) и хост-сервис, читают UI и внешние
+ * точки входа (тайл, виджет, трамплин ярлыков).
+ *
+ * Koin `single`, а не `object`: сервис и ресиверы живут вне графа, но достают его тем же
+ * `inject()`, что и всё остальное - иначе любое место в приложении могло дотянуться до
+ * состояния чужой сессии (см. [coreErrors]). Единственность на процесс даёт сам Koin,
+ * поэтому пересоздание сервиса состояние не роняет.
  */
 class ProxyStore {
-    private val captchaSeq = AtomicLong(0)
-    fun setCaptcha(url: String) {
-        _status.update { it.copy(captchaUrl = url, captchaId = captchaSeq.incrementAndGet()) }
-    }
-
-
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     private val _status = MutableStateFlow(ProxyStatus())
@@ -69,18 +71,15 @@ class ProxyStore {
     fun fail(message: String) {
         val generation = errorSeq.incrementAndGet()
         _status.value = ProxyStatus(phase = ProxyPhase.Error, error = message)
-        scope.launch {
-            delay(ERROR_RESET_MS)
-            // Своё поколение: за 4 секунды состояние могла сменить и новая ошибка,
-            // и ядро - гасить чужое нельзя.
-            if (errorSeq.get() == generation && _status.value.phase == ProxyPhase.Error) idle()
-        }
+        scheduleErrorReset(generation)
     }
 
-    /** Фаза от ядра. Момент подключения ставится один раз - рестарт его не сбивает. */
-    fun setPhase(phase: ProxyPhase, active: Int, total: Int, error: String = "") {
-        // Ошибка от ядра - своё поколение: висящий таймер прошлого fail() её не снимет.
-        if (phase == ProxyPhase.Error) errorSeq.incrementAndGet()
+    /** Фаза от ядра сессии [session]. Момент подключения ставится один раз - рестарт его не сбивает. */
+    fun setPhase(session: Long, phase: ProxyPhase, active: Int, total: Int, error: String = "") {
+        if (phase == ProxyPhase.Error) {
+            scheduleErrorReset(errorSeq.incrementAndGet())
+            _coreErrors.tryEmit(CoreError(session, error))
+        }
         _status.update {
             val connected = if (phase == ProxyPhase.Connected) {
                 it.connectedSince ?: SystemClock.elapsedRealtime()
@@ -99,9 +98,8 @@ class ProxyStore {
         }
     }
 
-    /** Экран ушёл - опрос метрик встал, и замершие скорости показывать нечестно. */
-    fun clearRates() {
-        _status.update { it.copy(rxRate = 0, txRate = 0) }
+    fun setTunnelUp(up: Boolean) {
+        _status.update { it.copy(tunnelUp = up) }
     }
 
     fun setVkSessionActive(active: Boolean) {
@@ -126,9 +124,14 @@ class ProxyStore {
 
     private fun scheduleErrorReset(generation: Long) {
         scope.launch {
-            delay(LOG_FLUSH_MS)
-            flushScheduled.set(false)
-            _logs.value = synchronized(logBuffer) { logBuffer.toList() }
+            delay(ERROR_RESET_MS)
+            if (errorSeq.get() == generation && _status.value.phase == ProxyPhase.Error) idle()
         }
     }
+
+    private companion object {
+        const val ERROR_RESET_MS = 4_000L
+    }
 }
+
+data class CoreError(val session: Long, val message: String)

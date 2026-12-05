@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,9 +15,24 @@ import org.junit.Test
  */
 class CoreConfigJsonTest {
 
+    @Test
+    fun bondIsSentOnlyWhenEnabledForTcpProxy() {
+        val client = ClientConfig(bond = true)
+        val tcp = ServerOpts(proxyMode = ProxyMode.TCP)
+        val proxy = parse(client, tcp)["proxy"]!!.jsonObject
+        assertEquals("true", proxy["bond"]!!.jsonPrimitive.content)
+        assertFalse(parse(client)["proxy"]!!.jsonObject.containsKey("bond"))
+        assertFalse(parse(client.copy(bond = false), tcp)["proxy"]!!.jsonObject.containsKey("bond"))
+        val wg = client.copy(
+            tunnelTransport = TunnelTransport.WIREGUARD,
+            wireGuardConfig = "[Interface]\nAddress = 10.8.0.2/32\n"
+        )
+        assertFalse(parse(wg, tcp)["proxy"]!!.jsonObject.containsKey("bond"))
+    }
+
     private val base = ClientConfig(
         serverAddress = "1.2.3.4:56000",
-        vkLink = "https://vk.com/x",
+        callLink = "https://call.example/x",
         clientId = "0123456789abcdef0123456789abcdef",
     )
 
@@ -39,7 +55,7 @@ class CoreConfigJsonTest {
         assertEquals(configured.callLink, restoredVk.selectWorkspace(true).callLink)
 
         // Editing a link through the existing settings screen also updates the selection.
-        assertTrue(configured.withCallLink(vk.callLink).requiresVkAccount)
+        assertTrue(configured.selectRelaySource("").withCallLink(vk.callLink).requiresVkAccount)
         assertEquals(configured.callLink, restoredVk.withCallLink(configured.callLink).callLink)
     }
 
@@ -47,7 +63,7 @@ class CoreConfigJsonTest {
     fun mapsFlatFields() {
         val o = parse(base)
         assertEquals("1.2.3.4:56000", o["peer"]!!.jsonPrimitive.content)
-        assertEquals(Provider.VK, o["provider"]!!.jsonPrimitive.content)
+        assertEquals(Provider.RELAY, o["provider"]!!.jsonPrimitive.content)
         // Маршрутами рулит VpnService, подписок в приложении нет.
         assertEquals(false, o["routes"]!!.jsonPrimitive.content.toBoolean())
         assertEquals("", o["subUrl"]!!.jsonPrimitive.content)
@@ -73,15 +89,54 @@ class CoreConfigJsonTest {
         assertTrue(own.contains("ffffffffffffffffffffffffffffffff"))
     }
 
+    // Режим всегда awg: на чистом WG-конфиге ядро ведёт себя как в wg,
+    // а wg молча срезал бы amnezia-параметры.
     @Test
-    fun tunnelCarriesWgConfig() {
-        val wg = base.copy(
+    fun tunnelCarriesAwgModeForAnyConfig() {
+        val plain = base.copy(
             tunnelTransport = TunnelTransport.WIREGUARD,
             wireGuardConfig = "[Interface]\nAddress = 10.8.0.2/32\n",
         )
-        val tunnel = parse(wg)["tunnel"]!!.jsonObject
-        assertEquals("wg", tunnel["mode"]!!.jsonPrimitive.content)
+        val tunnel = parse(plain)["tunnel"]!!.jsonObject
+        assertEquals("awg", tunnel["mode"]!!.jsonPrimitive.content)
         assertEquals(ClientConfig.WG_MTU, tunnel["mtu"]!!.jsonPrimitive.content.toInt())
+
+        val awg = plain.copy(wireGuardConfig = "[Interface]\nAddress = 10.8.0.2/32\nJc = 4\n")
+        val awgTunnel = parse(awg)["tunnel"]!!.jsonObject
+        assertEquals("awg", awgTunnel["mode"]!!.jsonPrimitive.content)
+        assertTrue(awgTunnel["config"]!!.jsonPrimitive.content.contains("Jc = 4"))
+    }
+
+    // Набор ключей - зеркало парсера ядра (internal/tunnel/wgconf).
+    @Test
+    fun detectsAmneziaConfigKeys() {
+        assertFalse(CoreConfigJson.isAmneziaConfig("[Interface]\nAddress = 10.8.0.2/32\nPrivateKey = xxx\n"))
+        assertFalse(CoreConfigJson.isAmneziaConfig("# Jc = 4\n[Interface]\nAddress = 10.8.0.2/32\n"))
+        assertFalse(CoreConfigJson.isAmneziaConfig("; S1 = 15\n[Interface]\nAddress = 10.8.0.2/32\n"))
+        assertTrue(CoreConfigJson.isAmneziaConfig("[Interface]\nAddress = 10.8.0.2/32\nJc = 4\n"))
+        assertTrue(CoreConfigJson.isAmneziaConfig("[Interface]\nheaderprotectionkey = 0x12345678\n"))
+        assertTrue(CoreConfigJson.isAmneziaConfig("[Interface]\ns1 = 50\n"))
+        assertTrue(CoreConfigJson.isAmneziaConfig("[Interface]\nH4 = 9999 ; inline comment\n"))
+        assertTrue(CoreConfigJson.isAmneziaConfig("[Interface]\nJmin = 50\nJmax = 100\n"))
+    }
+
+    @Test
+    fun tunnelModeNoneWhenInactive() {
+        val disabled = base.copy(
+            tunnelTransport = TunnelTransport.NONE,
+            wireGuardConfig = "Jc = 4",
+        )
+        val tunnel = parse(disabled)["tunnel"]!!.jsonObject
+        assertEquals("none", tunnel["mode"]!!.jsonPrimitive.content)
+        assertEquals("", tunnel["config"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun accessProtocolFollowsConf() {
+        assertEquals(AccessProtocol.PROXY, AccessProtocol.of(""))
+        assertEquals(AccessProtocol.PROXY, AccessProtocol.of(null))
+        assertEquals(AccessProtocol.WG, AccessProtocol.of("[Interface]\nAddress = 10.8.0.2/32\n"))
+        assertEquals(AccessProtocol.AWG, AccessProtocol.of("[Interface]\nJc = 4\n"))
     }
 
     // Лишний ключ в proxy валит старт ядра (DisallowUnknownFields), а не тест схемы.
@@ -140,11 +195,22 @@ class CoreConfigJsonTest {
     }
 
     @Test
-    fun obfNeedsValidKey() {
+    fun handoverDnsKeepsManualList() {
+        val manual = base.copy(useCarrierDns = true, customDns = "1.1.1.1")
+        assertEquals(listOf("1.1.1.1"), manual.coreDnsServers { error("carrier queried") })
+
+        val carrier = base.copy(useCarrierDns = true)
+        assertEquals(listOf("10.0.0.1", "10.0.0.2"), carrier.coreDnsServers { "10.0.0.1, 10.0.0.2" })
+    }
+
+    // Битый ключ уходит в ядро как есть: оно отвергнет старт с причиной, а тихий
+    // none дал бы отказ сервера без объяснений.
+    @Test
+    fun badObfKeyReachesCore() {
         val srv = ServerOpts(obfProfile = ObfProfile.RTPOPUS, obfKey = "short")
         val obf = parse(base, srv)["obf"]!!.jsonObject
-        assertEquals(ObfProfile.NONE, obf["profile"]!!.jsonPrimitive.content)
-        assertEquals("", obf["key"]!!.jsonPrimitive.content)
+        assertEquals(ObfProfile.RTPOPUS, obf["profile"]!!.jsonPrimitive.content)
+        assertEquals("short", obf["key"]!!.jsonPrimitive.content)
 
         val key = "a".repeat(64)
         val ok = parse(base, ServerOpts(obfProfile = ObfProfile.RTPOPUS, obfKey = key))["obf"]!!.jsonObject

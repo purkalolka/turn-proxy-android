@@ -11,6 +11,8 @@ import android.content.Intent
 import android.os.PowerManager
 import android.provider.Settings
 import android.net.Uri
+import androidx.annotation.StringRes
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -27,6 +29,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +38,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -53,15 +58,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.freeturn.app.AppLocale
 import com.freeturn.app.R
+import com.freeturn.app.domain.UpdateError
 import com.freeturn.app.domain.UpdateState
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.ui.components.BackupPasswordDialog
 import com.freeturn.app.ui.components.BusyProgressIndicator
 import com.freeturn.app.ui.components.SectionLabel
@@ -77,7 +85,9 @@ import com.freeturn.app.ui.theme.Spacing
 import com.freeturn.app.ui.util.hapticClickable
 import com.freeturn.app.viewmodel.settings.BackupEvent
 import com.freeturn.app.viewmodel.settings.RestoreFailReason
+import com.freeturn.app.viewmodel.settings.BackupViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
+import org.koin.androidx.compose.koinViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,7 +97,8 @@ import java.util.Locale
 @Composable
 fun AppScreen(
     settingsViewModel: SettingsViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    backupViewModel: BackupViewModel = koinViewModel()
 ) {
     val context = LocalContext.current
     val privacyMode by settingsViewModel.privacyMode.collectAsStateWithLifecycle()
@@ -96,6 +107,7 @@ fun AppScreen(
     val suppressUpdatePrompt by settingsViewModel.suppressUpdatePrompt.collectAsStateWithLifecycle()
     val suppressTgPrompt by settingsViewModel.suppressTgPrompt.collectAsStateWithLifecycle()
     val autoConnect by settingsViewModel.autoConnect.collectAsStateWithLifecycle()
+    val notificationSpeed by settingsViewModel.notificationSpeed.collectAsStateWithLifecycle()
     val updateState by settingsViewModel.updateState.collectAsStateWithLifecycle()
     val appVersion = rememberAppVersion()
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
@@ -108,12 +120,12 @@ fun AppScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
-        if (uri != null) settingsViewModel.exportBackup(uri, exportPassword)
+        if (uri != null) backupViewModel.exportBackup(uri, exportPassword)
     }
 
     // Снекбар по результату экспорта/импорта.
     LaunchedEffect(Unit) {
-        settingsViewModel.backupEvents.collect { event ->
+        backupViewModel.events.collect { event ->
             snackbarHostState.showSnackbar(backupEventMessage(context, event))
         }
     }
@@ -146,7 +158,7 @@ fun AppScreen(
             ) {
                 SectionLabel(stringResource(R.string.app_section_interface))
                 SettingsGroup {
-                    SettingsGroupItem(0, 3) {
+                    SettingsGroupItem(0, 6) {
                         SettingsSwitchRow(
                             title = stringResource(R.string.privacy_mode_title),
                             subtitle = stringResource(R.string.privacy_mode_desc),
@@ -155,7 +167,13 @@ fun AppScreen(
                             onCheckedChange = { settingsViewModel.setPrivacyMode(it) }
                         )
                     }
-                    SettingsGroupItem(1, 3) {
+                    SettingsGroupItem(1, 6) {
+                        ThemeModeRow(settingsViewModel)
+                    }
+                    SettingsGroupItem(2, 6) {
+                        AmoledRow(settingsViewModel)
+                    }
+                    SettingsGroupItem(3, 6) {
                         SettingsSwitchRow(
                             title = stringResource(R.string.dynamic_theme_title),
                             subtitle = stringResource(R.string.dynamic_theme_desc),
@@ -164,7 +182,7 @@ fun AppScreen(
                             onCheckedChange = { settingsViewModel.setDynamicTheme(it) }
                         )
                     }
-                    SettingsGroupItem(2, 3) {
+                    SettingsGroupItem(4, 6) {
                         SettingsSwitchRow(
                             title = stringResource(R.string.seasonal_decor_title),
                             subtitle = stringResource(R.string.seasonal_decor_desc),
@@ -173,11 +191,14 @@ fun AppScreen(
                             onCheckedChange = { settingsViewModel.setSeasonalDecor(it) }
                         )
                     }
+                    SettingsGroupItem(5, 6) {
+                        LanguageRow()
+                    }
                 }
 
                 SectionLabel(stringResource(R.string.app_section_connection))
                 SettingsGroup {
-                    SettingsGroupItem(0, 2) {
+                    SettingsGroupItem(0, 3) {
                         SettingsSwitchRow(
                             title = stringResource(R.string.auto_connect_title),
                             subtitle = stringResource(R.string.auto_connect_desc),
@@ -186,7 +207,16 @@ fun AppScreen(
                             onCheckedChange = { settingsViewModel.setAutoConnect(it) }
                         )
                     }
-                    SettingsGroupItem(1, 2) {
+                    SettingsGroupItem(1, 3) {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.notification_speed_title),
+                            subtitle = stringResource(R.string.notification_speed_desc),
+                            iconRes = R.drawable.speed_24px,
+                            checked = notificationSpeed,
+                            onCheckedChange = { settingsViewModel.setNotificationSpeed(it) }
+                        )
+                    }
+                    SettingsGroupItem(2, 3) {
                         BatteryOptimizationRow()
                     }
                 }
@@ -261,9 +291,10 @@ fun AppScreen(
             text = { Text(stringResource(R.string.reset_all_settings_desc)) },
             confirmButton = {
                 TextButton(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = {
                         showResetDialog = false
-                        settingsViewModel.resetAllSettings()
+                        backupViewModel.resetAllSettings()
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
@@ -271,7 +302,7 @@ fun AppScreen(
                 ) { Text(stringResource(R.string.reset)) }
             },
             dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) {
+                TextButton(shapes = ButtonDefaults.shapes(), onClick = { showResetDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             }
@@ -358,6 +389,7 @@ private fun UpdateCard(
                     else -> onCheck
                 }
                 FilledTonalButton(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = action,
                     enabled = state !is UpdateState.Checking,
                     modifier = Modifier.fillMaxWidth()
@@ -388,10 +420,82 @@ private fun updateStatusText(state: UpdateState, appVersion: String): String = w
     is UpdateState.Downloading -> stringResource(R.string.update_downloading, state.progress)
     is UpdateState.ReadyToInstall -> stringResource(R.string.update_ready_desc_short)
     is UpdateState.NoUpdate -> stringResource(R.string.update_no_update)
-    is UpdateState.Error -> stringResource(R.string.update_error, state.message)
+    is UpdateState.Error -> stringResource(state.reason.labelRes())
 }
 
-/** Строка сброса: error-тинт иконки и заголовка, без trailing-шеврона. */
+@StringRes
+private fun UpdateError.labelRes(): Int = when (this) {
+    UpdateError.RELEASE_UNAVAILABLE -> R.string.update_error_release
+    UpdateError.NO_APK -> R.string.update_error_no_apk
+    UpdateError.NETWORK -> R.string.update_error_network
+    UpdateError.DOWNLOAD_FAILED -> R.string.update_error_download
+    UpdateError.SIGNATURE_MISMATCH -> R.string.update_error_signature
+    UpdateError.FILE_MISSING -> R.string.update_error_file
+}
+
+/** Язык интерфейса; смена пересоздаёт активити. */
+@Composable
+private fun LanguageRow() {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    var showDialog by rememberSaveable { mutableStateOf(false) }
+    val current = remember { AppLocale.current(context) }
+    val options = listOf("") + AppLocale.SUPPORTED
+
+    SettingsEntryRow(
+        iconRes = R.drawable.language_24px,
+        title = stringResource(R.string.language_title),
+        subtitle = languageName(current),
+        onClick = { showDialog = true }
+    )
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(stringResource(R.string.language_title)) },
+            text = {
+                Column(Modifier.selectableGroup()) {
+                    options.forEach { tag ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = tag == current,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        showDialog = false
+                                        if (tag != current) {
+                                            HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
+                                            activity?.let { AppLocale.set(it, tag) }
+                                        }
+                                    }
+                                )
+                                .padding(vertical = Spacing.md)
+                        ) {
+                            RadioButton(selected = tag == current, onClick = null)
+                            Text(languageName(tag), style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(shapes = ButtonDefaults.shapes(), onClick = { showDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun languageName(tag: String): String = when (tag) {
+    "ru" -> stringResource(R.string.language_ru)
+    "en" -> stringResource(R.string.language_en)
+    else -> stringResource(R.string.language_system)
+}
+
 /**
  * Статус исключения из оптимизации батареи и запрос его заново. Стартовый диалог
  * показывается один раз за установку, а без исключения система в Doze режет туннель -
@@ -452,6 +556,7 @@ private fun Context.openBatterySettings(exempt: Boolean) {
 private fun Context.isIgnoringBatteryOptimizations(): Boolean =
     getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
+/** Строка сброса: error-тинт иконки и заголовка, без trailing-шеврона. */
 @Composable
 private fun ResetRow(onClick: () -> Unit) {
     Row(

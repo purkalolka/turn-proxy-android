@@ -2,35 +2,39 @@
 
 package com.freeturn.app.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExposedDropdownMenu
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.freeturn.app.R
 import com.freeturn.app.data.config.SshConfig
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.theme.Spacing
+import com.freeturn.app.ui.util.HapticUtil
 
 @Composable
 fun SshFormFields(
@@ -95,7 +99,7 @@ fun SshFormFields(
         }
         SettingsRowDivider()
         SettingsFieldSlot {
-            AuthMethodDropdown(
+            AuthMethodChoice(
                 authType = authType,
                 onAuthTypeChange = onAuthTypeChange
             )
@@ -103,32 +107,19 @@ fun SshFormFields(
         SettingsRowDivider()
         SettingsFieldSlot {
             if (authType == SshConfig.AUTH_PASSWORD) {
-                OutlinedTextField(
+                PasswordOutlinedField(
                     value = password,
                     onValueChange = onPasswordChange,
-                    label = { Text(stringResource(R.string.password)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
+                    label = stringResource(R.string.password),
+                    showPassword = showPassword,
+                    onToggleShowPassword = {
+                        HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
+                        showPassword = !showPassword
+                    },
                     isError = showErrors && password.isBlank(),
                     supportingText = if (showErrors && password.isBlank()) {
                         { Text(stringResource(R.string.setup_field_required)) }
-                    } else null,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
-                            showPassword = !showPassword
-                        }) {
-                            Icon(
-                                painterResource(if (showPassword) R.drawable.visibility_off_24px else R.drawable.visibility_24px),
-                                contentDescription = if (showPassword) stringResource(R.string.hide_password) else stringResource(R.string.show_password)
-                            )
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    )
+                    } else null
                 )
             } else {
                 OutlinedTextField(
@@ -150,29 +141,16 @@ fun SshFormFields(
         if (showSudoPassword && authType == SshConfig.AUTH_SSH_KEY) {
             SettingsRowDivider()
             SettingsFieldSlot {
-                OutlinedTextField(
+                PasswordOutlinedField(
                     value = sudoPassword,
                     onValueChange = onSudoPasswordChange,
-                    label = { Text(stringResource(R.string.sudo_password)) },
-                    supportingText = { Text(stringResource(R.string.sudo_password_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    visualTransformation = if (showSudoPw) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
-                            showSudoPw = !showSudoPw
-                        }) {
-                            Icon(
-                                painterResource(if (showSudoPw) R.drawable.visibility_off_24px else R.drawable.visibility_24px),
-                                contentDescription = if (showSudoPw) stringResource(R.string.hide_password) else stringResource(R.string.show_password)
-                            )
-                        }
+                    label = stringResource(R.string.sudo_password),
+                    showPassword = showSudoPw,
+                    onToggleShowPassword = {
+                        HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
+                        showSudoPw = !showSudoPw
                     },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    )
+                    supportingText = { Text(stringResource(R.string.sudo_password_hint)) }
                 )
             }
         }
@@ -180,47 +158,69 @@ fun SshFormFields(
 }
 
 @Composable
-private fun AuthMethodDropdown(
+private fun PasswordOutlinedField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    showPassword: Boolean,
+    onToggleShowPassword: () -> Unit,
+    isError: Boolean = false,
+    supportingText: @Composable (() -> Unit)? = null
+) {
+    val state = rememberTextFieldState(initialText = value)
+    val latestValue by rememberUpdatedState(value)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) {
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }
+            .collect { current ->
+                if (current != latestValue) {
+                    latestOnValueChange(current)
+                }
+            }
+    }
+
+    OutlinedSecureTextField(
+        state = state,
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(),
+        isError = isError,
+        supportingText = supportingText,
+        textObfuscationMode = if (showPassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+        trailingIcon = {
+            IconButton(shapes = IconButtonDefaults.shapes(), onClick = onToggleShowPassword) {
+                Icon(
+                    painterResource(if (showPassword) R.drawable.visibility_off_24px else R.drawable.visibility_24px),
+                    contentDescription = if (showPassword) stringResource(R.string.hide_password) else stringResource(R.string.show_password)
+                )
+            }
+        },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Done
+        )
+    )
+}
+
+@Composable
+private fun AuthMethodChoice(
     authType: String,
     onAuthTypeChange: (String) -> Unit
 ) {
-    val context = LocalContext.current
-    var expanded by remember { mutableStateOf(false) }
-    val options = listOf(
-        SshConfig.AUTH_PASSWORD to stringResource(R.string.password),
-        SshConfig.AUTH_SSH_KEY to stringResource(R.string.private_key)
-    )
-    val current = options.firstOrNull { it.first == authType }?.second.orEmpty()
-
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = !expanded },
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        OutlinedTextField(
-            value = current,
-            onValueChange = {},
-            readOnly = true,
-            singleLine = true,
-            label = { Text(stringResource(R.string.auth_method_label)) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                .fillMaxWidth()
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        SettingsControlLabel(stringResource(R.string.auth_method_label))
+        ConnectedChoiceRow(
+            options = listOf(
+                ChoiceOption(SshConfig.AUTH_PASSWORD, stringResource(R.string.password)),
+                ChoiceOption(SshConfig.AUTH_SSH_KEY, stringResource(R.string.private_key))
+            ),
+            selected = authType,
+            onSelect = onAuthTypeChange
         )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { (value, label) ->
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        expanded = false
-                        if (value != authType) {
-                            HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
-                            onAuthTypeChange(value)
-                        }
-                    }
-                )
-            }
-        }
     }
 }

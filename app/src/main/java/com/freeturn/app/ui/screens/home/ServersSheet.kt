@@ -5,14 +5,19 @@
 
 package com.freeturn.app.ui.screens.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,9 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,7 +59,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.freeturn.app.R
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.components.ChoiceOption
+import com.freeturn.app.ui.components.ConnectedChoiceRow
+import com.freeturn.app.ui.components.SettingsEntryRow
+import com.freeturn.app.ui.components.providerIcon
+import com.freeturn.app.ui.components.providerLabel
+import com.freeturn.app.ui.theme.LocalReducedMotion
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.data.config.Provider
 import com.freeturn.app.data.server.ServersSnapshot
 import com.freeturn.app.ui.components.ServerRow
@@ -81,12 +91,11 @@ internal fun ServersSheetContent(
     onOpenServerSettings: (String) -> Unit = {},
     onSaveCallLink: (String) -> Unit = {},
     onSetProvider: (String) -> Unit = {},
-    onSetWorkspace: (Boolean) -> Unit = {},
+    onSetRelaySource: (String) -> Unit = {},
     onOpenVkAccount: () -> Unit = {}
 ) {
     val active = snapshot.active
-    // Менять ссылку можно только у сохранённого активного сервера и пока прокси стоит.
-    val callLinkEditable = active != null && !callLinkLocked
+    val providerEditable = active != null && !providerLocked
     var showCallLinkDialog by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -121,7 +130,7 @@ internal fun ServersSheetContent(
                 (it.client.serverAddress.takeIf { a -> a.isNotBlank() }
                     ?: it.ssh.ip.takeIf { a -> a.isNotBlank() })?.redact(privacyMode)
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(Spacing.xs))
             Text(
                 sub.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
@@ -132,7 +141,7 @@ internal fun ServersSheetContent(
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(Spacing.lg))
 
         ProviderPicker(
             current = active?.client?.provider ?: Provider.RELAY,
@@ -143,13 +152,14 @@ internal fun ServersSheetContent(
             vkDisplayName = vkDisplayName,
             vkAvatarPath = vkAvatarPath,
             onProvider = onSetProvider,
-            onWorkspace = onSetWorkspace,
+            onRelaySource = onSetRelaySource,
+            relaySource = active?.client?.relaySource.orEmpty(),
             onEditCallLink = { showCallLinkDialog = true },
             onOpenVkAccount = onOpenVkAccount,
             modifier = Modifier.padding(horizontal = Spacing.lg)
         )
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(Spacing.xl))
 
         Text(
             stringResource(R.string.servers_sheet_title),
@@ -177,7 +187,7 @@ internal fun ServersSheetContent(
                     inactiveContainer = MaterialTheme.colorScheme.surfaceContainerHigh,
                     onClick = { if (!isActive) onApplyServer(p.id) },
                     trailing = {
-                        IconButton(onClick = { onOpenServerSettings(p.id) }) {
+                        IconButton(shapes = IconButtonDefaults.shapes(), onClick = { onOpenServerSettings(p.id) }) {
                             Icon(
                                 painterResource(R.drawable.settings_outlined_24px),
                                 contentDescription = stringResource(R.string.nav_settings),
@@ -202,7 +212,7 @@ internal fun ServersSheetContent(
 
 /** Провайдер активного сервера, ссылка звонка и статус аккаунта VK (только relay). */
 @Composable
-private fun ProviderChip(
+private fun ProviderPicker(
     current: String,
     editable: Boolean,
     showLockHint: Boolean,
@@ -211,7 +221,8 @@ private fun ProviderChip(
     vkDisplayName: String,
     vkAvatarPath: String,
     onProvider: (String) -> Unit,
-    onWorkspace: (Boolean) -> Unit,
+    onRelaySource: (String) -> Unit,
+    relaySource: String,
     onEditCallLink: () -> Unit,
     onOpenVkAccount: () -> Unit,
     modifier: Modifier = Modifier
@@ -247,11 +258,12 @@ private fun ProviderChip(
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 ConnectedChoiceRow(
                     options = listOf(
-                        ChoiceOption(false, stringResource(R.string.vk_account_title)),
-                        ChoiceOption(true, stringResource(R.string.workspace_source_label))
+                        ChoiceOption("", stringResource(R.string.relay_source_auto)),
+                        ChoiceOption("vk", stringResource(R.string.vk_account_title)),
+                        ChoiceOption("workspace", stringResource(R.string.workspace_source_label))
                     ),
-                    selected = usesWorkspace,
-                    onSelect = onWorkspace,
+                    selected = relaySource,
+                    onSelect = onRelaySource,
                     enabled = editable
                 )
                 SettingsGroup {
@@ -296,39 +308,6 @@ private fun ProviderChip(
 }
 
 @Composable
-private fun RowScope.ProviderChipContent(current: String, showEdit: Boolean) {
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .background(MaterialTheme.colorScheme.primary, MaterialShapes.Sunny.toShape()),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            painterResource(R.drawable.nearby_24px),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier.size(14.dp)
-        )
-    }
-    Text(
-        providerLabel(current),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.padding(start = Spacing.sm)
-    )
-    if (showEdit) {
-        Icon(
-            painterResource(R.drawable.edit_24px),
-            contentDescription = stringResource(R.string.call_link_edit),
-            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier
-                .padding(start = Spacing.sm)
-                .size(18.dp)
-        )
-    }
-}
-
-@Composable
 private fun CallLinkDialog(
     initial: String,
     onSave: (String) -> Unit,
@@ -350,7 +329,7 @@ private fun CallLinkDialog(
                     painterResource(R.drawable.link_24px),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         },
@@ -364,7 +343,7 @@ private fun CallLinkDialog(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 trailingIcon = {
-                    IconButton(onClick = {
+                    IconButton(shapes = IconButtonDefaults.shapes(), onClick = {
                         context.pasteFromClipboard()?.takeIf { it.isNotBlank() }?.let {
                             link = it.trim()
                             HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
@@ -381,6 +360,7 @@ private fun CallLinkDialog(
         },
         confirmButton = {
             TextButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick = {
                     HapticUtil.perform(context, HapticUtil.Pattern.SUCCESS)
                     onSave(link.trim())
@@ -389,14 +369,8 @@ private fun CallLinkDialog(
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
-}
-
-@Composable
-private fun providerLabel(value: String): String = when (value) {
-    Provider.VK -> stringResource(R.string.provider_vk)
-    else -> value
 }
 

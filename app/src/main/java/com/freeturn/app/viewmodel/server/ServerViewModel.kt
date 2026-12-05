@@ -1,18 +1,18 @@
 package com.freeturn.app.viewmodel.server
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.freeturn.app.data.AppPreferences
-import com.freeturn.app.data.config.HostPort
-import com.freeturn.app.data.config.ObfProfile
 import com.freeturn.app.data.server.ServerOpts
 import com.freeturn.app.data.config.SshConfig
 import com.freeturn.app.domain.proxy.ProxyOrchestrator
 import com.freeturn.app.domain.ServerState
 import com.freeturn.app.domain.SshConnectionState
+import com.freeturn.app.domain.server.applyOptions
+import com.freeturn.app.domain.server.withApplied
 import com.freeturn.app.domain.ssh.SshRepository
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.viewmodel.HapticEvent
+import com.freeturn.app.viewmodel.Haptics
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -25,10 +25,8 @@ class ServerViewModel(
     private val sshRepository: SshRepository,
     private val prefs: AppPreferences,
     private val orchestrator: ProxyOrchestrator,
-    context: Context
+    private val haptics: Haptics
 ) : ViewModel() {
-
-    private val appContext = context.applicationContext
 
     val sshState: StateFlow<SshConnectionState> = sshRepository.sshState
     val serverState: StateFlow<ServerState> = sshRepository.serverState
@@ -47,7 +45,7 @@ class ServerViewModel(
             when {
                 ssh is SshConnectionState.Error -> ServerHubState.Failed
                 server is ServerState.Error -> ServerHubState.Failed
-                server is ServerState.Working -> ServerHubState.Working(server.action)
+                server is ServerState.Working -> ServerHubState.Working(server.operation)
                 ssh is SshConnectionState.Connected && server is ServerState.Known ->
                     ServerHubState.Online(
                         running = server.running,
@@ -65,19 +63,20 @@ class ServerViewModel(
     fun connectSsh(config: SshConfig) {
         viewModelScope.launch {
             prefs.saveSshConfig(config)
-            val (success, fp) = sshRepository.connectSsh(config)
-            if (success) {
-                if (config.hostFingerprint.isEmpty() && fp != null) {
-                    prefs.saveSshFingerprint(fp)
+            if (sshRepository.connectSsh(config)) {
+                val active = sshRepository.activeSshConfig
+                if (config.hostFingerprint.isEmpty()) {
+                    active?.hostFingerprint?.takeIf { it.isNotEmpty() }
+                        ?.let { prefs.saveSshFingerprint(it) }
                 }
                 // Детект rootMode живёт только в сессии; без персиста cleanup/share
                 // (factory, читают сохранённый cfg) упирались бы в stale needs_root.
-                sshRepository.activeSshConfig?.rootMode
+                active?.rootMode
                     ?.takeIf { it != config.rootMode }
                     ?.let { prefs.saveSshRootMode(it) }
-                HapticUtil.perform(appContext, HapticUtil.Pattern.SUCCESS)
+                haptics.perform(HapticEvent.SUCCESS)
             } else {
-                HapticUtil.perform(appContext, HapticUtil.Pattern.ERROR)
+                haptics.perform(HapticEvent.ERROR)
             }
         }
     }
@@ -91,39 +90,20 @@ class ServerViewModel(
         }
     }
 
-    fun installServer() {
-        viewModelScope.launch {
-            val outcome = sshRepository.installServer()
-            if (outcome is SshRepository.InstallResult.Success) {
-                if (outcome.stage == "downloaded" && prefs.serverOptsFlow.first().obfKey.isBlank()) {
-                    prefs.updateActiveServer { it.copy(opts = it.opts.copy(obfKey = ObfProfile.generateKey())) }
-                }
-                if (outcome.needsRestart) {
-                    startServer()
-                    orchestrator.restartProxyIfRunning()
-                }
-            }
-        }
-    }
+    // Установка и запуск - один apply: правки, сделанные пока сервер стоял, иначе
+    // остались бы только в профиле, а сервер поднялся бы со старым install.conf.
+    fun installServer() = applyActive()
 
-    fun startServer() {
+    fun startServer() = applyActive()
+
+    fun updateServer() = applyActive(update = true)
+
+    private fun applyActive(update: Boolean = false) {
         viewModelScope.launch {
-            val l = prefs.proxyListenFlow.first()
-            val c = prefs.proxyConnectFlow.first()
-            if (!HostPort.isValid(l) || !HostPort.isValid(c)) {
-                sshRepository.updateServerState(ServerState.Error("Неверный формат адреса (ожидается host:port)"))
-                return@launch
-            }
-            val opts = prefs.serverOptsFlow.first()
-            sshRepository.startServer(
-                listen = l, connect = c,
-                proxyMode = opts.proxyMode,
-                kcp = opts.kcp,
-                obfProfile = if (opts.obfEnabled) opts.obfProfile else "none",
-                obfKey = if (opts.obfEnabled) opts.obfKey else "",
-                obfTimingMs = opts.obfTimingMs,
-                clientId = prefs.ownClientId()
-            )
+            val server = prefs.serversSnapshot.first().active ?: return@launch
+            val applied = sshRepository.applyServer(server.applyOptions(), update) ?: return@launch
+            orchestrator.saveApplied(server.withApplied(applied))
+            orchestrator.restartProxyIfRunning()
         }
     }
 

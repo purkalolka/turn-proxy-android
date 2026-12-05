@@ -38,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.freeturn.app.R
 import com.freeturn.app.data.share.FreeturnLink
 import com.freeturn.app.domain.share.LinkImportBus
@@ -50,8 +49,9 @@ import com.freeturn.app.ui.components.SettingsGroup
 import com.freeturn.app.ui.components.SettingsGroupItem
 import com.freeturn.app.ui.screens.settings.backupEventMessage
 import com.freeturn.app.ui.theme.Spacing
-import com.freeturn.app.viewmodel.settings.SettingsViewModel
+import com.freeturn.app.viewmodel.settings.BackupViewModel
 import kotlinx.coroutines.launch
+import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
 /**
@@ -63,10 +63,10 @@ import org.koin.compose.koinInject
  */
 @Composable
 fun AddServerScreen(
-    settingsViewModel: SettingsViewModel,
     onSelfHosted: () -> Unit,
     onManualCreate: (String) -> Unit,
-    onScanQr: () -> Unit
+    onScanQr: () -> Unit,
+    backupViewModel: BackupViewModel = koinViewModel()
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
@@ -89,7 +89,7 @@ fun AddServerScreen(
     }
 
     LaunchedEffect(Unit) {
-        settingsViewModel.backupEvents.collect { event ->
+        backupViewModel.events.collect { event ->
             snackbarHostState.showSnackbar(backupEventMessage(context, event))
         }
     }
@@ -132,10 +132,10 @@ fun AddServerScreen(
                     }
                 )
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(Spacing.xxl))
 
                 SectionLabel(stringResource(R.string.add_methods_section))
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(Spacing.sm))
                 SettingsGroup {
                     SettingsGroupItem(0, 4) {
                         SettingsEntryRow(
@@ -191,7 +191,7 @@ fun AddServerScreen(
             requireConfirmation = false,
             onConfirm = { password ->
                 showRestoreDialog = false
-                restoreUri?.let { settingsViewModel.restoreBackup(it, password) }
+                restoreUri?.let { backupViewModel.restoreBackup(it, password) }
             },
             onDismiss = { showRestoreDialog = false },
             warning = stringResource(R.string.backup_restore_warning)

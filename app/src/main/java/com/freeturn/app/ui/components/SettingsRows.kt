@@ -6,6 +6,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +22,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -37,9 +42,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.graphics.shapes.Morph
 import com.freeturn.app.R
+import com.freeturn.app.ui.theme.LocalReducedMotion
 import com.freeturn.app.ui.theme.Spacing
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.ui.util.hapticClickable
 import kotlin.math.roundToInt
 
@@ -57,9 +64,12 @@ fun SettingsSliderRow(
     hint: String? = null
 ) {
     var lastInt by remember { mutableIntStateOf(value.roundToInt()) }
+    val state = remember(valueRange) { SliderState(value = value, trackRange = valueRange) }
+    // Источник правды - value снаружи (правку может откатить coerce родителя).
+    SideEffect { state.value = value }
     SettingsControlLabel(title = valueLabel, desc = hint)
     Slider(
-        value = value,
+        state = state,
         onValueChange = {
             val newInt = it.roundToInt()
             if (newInt != lastInt) {
@@ -68,7 +78,6 @@ fun SettingsSliderRow(
             }
             onValueChange(it)
         },
-        valueRange = valueRange,
         modifier = Modifier.fillMaxWidth()
     )
 }
@@ -87,11 +96,14 @@ fun SettingsSwitchRow(
     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     val subtitleColor = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .toggleable(
                 value = checked,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = { v ->
@@ -106,7 +118,7 @@ fun SettingsSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.lg)
     ) {
-        if (iconRes != null) SettingsRowIcon(iconRes, enabled = enabled)
+        if (iconRes != null) SettingsRowIcon(iconRes, enabled = enabled, interactionSource = interactionSource)
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
             if (subtitle != null) {
@@ -114,7 +126,12 @@ fun SettingsSwitchRow(
             }
         }
         // null = display-only: клики и семантику несёт строка (один haptic, один фокус).
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            thumbContent = { SwitchThumbIcon(checked) }
+        )
     }
 }
 
@@ -195,10 +212,16 @@ fun SettingsEntryRow(
     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     val subtitleColor = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .hapticClickable(HapticUtil.Pattern.CLICK, enabled = enabled, onClick = onClick)
+            .hapticClickable(
+                HapticUtil.Pattern.CLICK,
+                enabled = enabled,
+                interactionSource = interactionSource,
+                onClick = onClick
+            )
             .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.lg)

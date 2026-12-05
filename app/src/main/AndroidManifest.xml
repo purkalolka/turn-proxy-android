@@ -26,13 +26,6 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="PackageVisibilityPolicy,QueryAllPackagesPermission" />
 
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-    </queries>
-
     <application
         android:name=".App"
         android:allowBackup="true"
@@ -43,6 +36,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:networkSecurityConfig="@xml/network_security_config"
+        android:localeConfig="@xml/locales_config"
         android:theme="@style/Theme.FreeTurn"
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="33">
@@ -74,13 +68,53 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
-        <!-- Трамплин внешних входов (ярлыки, виджет, тайл): START с запросом согласия на VPN. -->
         <activity
-            android:name=".service.ProxyShortcutActivity"
-            android:exported="true"
+            android:name=".service.ProxyTrampolineActivity"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Внешний вход (MacroDroid, Tasker, Shortcut Maker). Имя сохранено ради готовых
+             связок Package+Class. Выключен, пока пользователь не включит
+             "Внешнее управление" в настройках. -->
+        <activity-alias
+            android:name=".service.ProxyShortcutActivity"
+            android:targetActivity=".service.ProxyTrampolineActivity"
+            android:enabled="false"
+            android:exported="true"
+            tools:ignore="ExportedActivity" />
+
+        <!-- CREATE_SHORTCUT: автоматизаторы показывают Start/Stop в списке ярлыков. -->
+        <activity
+            android:name=".service.CreateStartShortcutActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:label="@string/shortcut_start_short"
+            android:icon="@drawable/play_arrow_24px"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            tools:ignore="ExportedActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".service.CreateStopShortcutActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:label="@string/shortcut_stop_short"
+            android:icon="@drawable/stop_24px"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            tools:ignore="ExportedActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".service.ProxyService"
@@ -125,7 +159,7 @@
         <service
             android:name=".service.ProxyTileService"
             android:exported="true"
-            android:icon="@drawable/ic_qs_tile_nearby"
+            android:icon="@drawable/ic_freeturn"
             android:label="@string/tile_service_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

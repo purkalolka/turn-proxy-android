@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
+import com.freeturn.app.data.config.DecorSeason
 import com.freeturn.app.R
 import com.freeturn.app.ui.theme.LocalReducedMotion
 import com.freeturn.app.ui.theme.extendedColorScheme
@@ -72,13 +73,15 @@ import kotlin.math.ceil
 internal fun ConnectionHero(
     status: ProxyStatus,
     uptimeText: String?,
+    showStreams: Boolean,
     decorEnabled: Boolean,
+    season: DecorSeason,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val kind = status.phase.heroKind()
     val reducedMotion = LocalReducedMotion.current
-    val decor = AUTUMN_VIBE && decorEnabled
+    val decor = decorEnabled
     // Ноль - ещё не жали: с него разлёт не запускается.
     var burstKey by remember { mutableIntStateOf(0) }
 
@@ -91,6 +94,7 @@ internal fun ConnectionHero(
             tunnelActive = status.tunnelUp,
             reducedMotion = reducedMotion,
             decor = decor,
+            season = season,
             burstKey = burstKey,
             onClick = {
                 if (decor && !reducedMotion) burstKey++
@@ -98,13 +102,19 @@ internal fun ConnectionHero(
             }
         )
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(Spacing.xl))
 
         StatusLabel(status = status, reducedMotion = reducedMotion)
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(Spacing.md))
 
-        StatsPill(status = status, kind = kind, uptimeText = uptimeText)
+        StatsPill(
+            status = status,
+            kind = kind,
+            uptimeText = uptimeText,
+            showStreams = showStreams,
+            reducedMotion = reducedMotion
+        )
     }
 }
 
@@ -127,6 +137,7 @@ private fun HeroToggleButton(
     tunnelActive: Boolean,
     reducedMotion: Boolean,
     decor: Boolean,
+    season: DecorSeason,
     burstKey: Int,
     onClick: () -> Unit
 ) {
@@ -143,8 +154,6 @@ private fun HeroToggleButton(
     // Форма, размер и цвет тянутся одними и теми же спеками - иначе переход распадается на слои.
     val colorSpec = MaterialTheme.motionScheme.slowEffectsSpec<Color>()
     val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
-    val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val fastEffectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
     val containerColor by animateColorAsState(
         targetValue = when (kind) {
@@ -185,6 +194,7 @@ private fun HeroToggleButton(
     val rotation = rememberHeroSpin(spinning = kind == HeroKind.Busy && !reducedMotion)
 
     val handSpin = remember { Animatable(0f) }
+    val handSpinState = handSpin.asState()
     val spinnable = decor && kind == HeroKind.Idle
     val settleSpec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
     LaunchedEffect(spinnable) {
@@ -196,15 +206,18 @@ private fun HeroToggleButton(
 
     Box(contentAlignment = Alignment.Center) {
         if (decor) {
-            AutumnHeroGlow(
+            SeasonalHeroGlow(
                 color = containerColor,
                 strong = kind == HeroKind.Running,
                 buttonSize = HeroButtonSize
             )
         }
 
-        Surface(
+        MorphingHeroSurface(
+            target = heroTarget,
+            reducedMotion = reducedMotion,
             onClick = onClick,
+            color = containerColor,
             modifier = Modifier
                 .size(HeroButtonSize)
                 .leafSpin(handSpin, spinnable)
@@ -214,38 +227,71 @@ private fun HeroToggleButton(
                     scaleY = scale.value
                     rotationZ = rotation.value + handSpin.value
                 }
-                .semantics { contentDescription = buttonLabel },
-            shape = heroShape,
-            color = containerColor,
-            tonalElevation = if (kind == HeroKind.Running) 3.dp else 1.dp
+                .semantics { contentDescription = buttonLabel }
         ) {
-            Box(
-                // Контр-вращение: крутится только фигура.
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { rotationZ = -(rotation.value + handSpin.value) },
-                contentAlignment = Alignment.Center
-            ) {
-                if (reducedMotion) {
-                    HeroIcon(kind = kind, tint = contentColor)
-                } else {
-                    AnimatedContent(
-                        targetState = kind,
-                        transitionSpec = {
-                            (fadeIn(effectsSpec) + scaleIn(spatialSpec, initialScale = 0.85f))
-                                .togetherWith(fadeOut(fastEffectsSpec) + scaleOut(fastEffectsSpec, targetScale = 0.85f))
-                        },
-                        label = "hero_icon"
-                    ) { k ->
-                        HeroIcon(kind = k, tint = contentColor)
-                    }
-                }
-            }
+            HeroFace(
+                kind = kind,
+                tint = contentColor,
+                reducedMotion = reducedMotion,
+                rotation = rotation,
+                handSpin = handSpinState
+            )
         }
 
-        // Поверх кнопки: слой без pointerInput, тап проходит насквозь в Surface.
         if (decor) {
-            AutumnLeafBurst(burstKey = burstKey, buttonSize = HeroButtonSize)
+            SeasonalParticleBurst(burstKey = burstKey, buttonSize = HeroButtonSize, season = season)
+        }
+    }
+}
+
+@Composable
+private fun MorphingHeroSurface(
+    target: RoundedPolygon,
+    reducedMotion: Boolean,
+    onClick: () -> Unit,
+    color: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = rememberMorphingShape(target, reducedMotion),
+        color = color,
+        content = content
+    )
+}
+
+@Composable
+private fun HeroFace(
+    kind: HeroKind,
+    tint: Color,
+    reducedMotion: Boolean,
+    rotation: State<Float>,
+    handSpin: State<Float>
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { rotationZ = -(rotation.value + handSpin.value) },
+        contentAlignment = Alignment.Center
+    ) {
+        if (reducedMotion) {
+            HeroIcon(kind = kind, tint = tint)
+        } else {
+            val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+            val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+            val fastEffectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+            AnimatedContent(
+                targetState = kind,
+                transitionSpec = {
+                    (fadeIn(effectsSpec) + scaleIn(spatialSpec, initialScale = 0.85f))
+                        .togetherWith(fadeOut(fastEffectsSpec) + scaleOut(fastEffectsSpec, targetScale = 0.85f))
+                },
+                label = "hero_icon"
+            ) { k ->
+                HeroIcon(kind = k, tint = tint)
+            }
         }
     }
 }
@@ -301,7 +347,13 @@ private fun StatusLabel(status: ProxyStatus, reducedMotion: Boolean) {
             if (status.tunnelUp) R.string.tunnel_active else R.string.proxy_active
         )
         ProxyPhase.Starting, ProxyPhase.Connecting -> stringResource(R.string.proxy_connecting)
-        ProxyPhase.Error -> status.error.ifBlank { stringResource(R.string.notif_proxy_connect_error) }
+        ProxyPhase.Error -> when {
+            "CAPTCHA_REQUIRED" in status.error -> stringResource(R.string.proxy_workspace_captcha)
+            "CERTIFICATE_PIN_MISMATCH" in status.error -> stringResource(R.string.proxy_pin_mismatch)
+            "server did not acknowledge client ID" in status.error -> stringResource(R.string.proxy_server_upgrade)
+            "INVALID_LINK" in status.error -> stringResource(R.string.proxy_invalid_provider_link)
+            else -> status.error.ifBlank { stringResource(R.string.notif_proxy_connect_error) }
+        }
         ProxyPhase.AuthRequired -> stringResource(R.string.proxy_auth_required)
         ProxyPhase.Idle -> stringResource(R.string.proxy_press_to_start)
     }
@@ -342,9 +394,15 @@ private fun StatusLabel(status: ProxyStatus, reducedMotion: Boolean) {
 }
 
 @Composable
-private fun StatsPill(status: ProxyStatus, kind: HeroKind, uptimeText: String?) {
+private fun StatsPill(
+    status: ProxyStatus,
+    kind: HeroKind,
+    uptimeText: String?,
+    showStreams: Boolean,
+    reducedMotion: Boolean
+) {
     val counts = when {
-        !status.busy -> null
+        !showStreams || !status.busy -> null
         status.total > 0 -> "${status.active}/${status.total}"
         status.phase == ProxyPhase.Connected -> "${status.active}"
         else -> null
@@ -360,9 +418,11 @@ private fun StatsPill(status: ProxyStatus, kind: HeroKind, uptimeText: String?) 
         if (pillText != null) lastText = pillText
         AnimatedVisibility(
             visible = pillText != null,
-            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
+            enter = if (reducedMotion) androidx.compose.animation.EnterTransition.None
+            else fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
                 scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.8f),
-            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+            exit = if (reducedMotion) androidx.compose.animation.ExitTransition.None
+            else fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                 scaleOut(MaterialTheme.motionScheme.fastEffectsSpec(), targetScale = 0.8f)
         ) {
             Surface(

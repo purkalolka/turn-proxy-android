@@ -4,7 +4,15 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, migration/android-core-5.1-mvp]
+  workflow_dispatch:
+    inputs:
+      core_run:
+        description: ID of a successful FreeTurn Core migration CI run in the owner fork
+        type: string
+      core_sha:
+        description: Expected full source SHA of that core run
+        type: string
 
 permissions:
   contents: read
@@ -13,60 +21,44 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  JAVA_VERSION: "17"
-  # Ядро качается из релизов free-turn-proxy; токен - против anonymous rate limit API
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
 jobs:
-  test:
-    name: Unit tests
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ env.JAVA_VERSION }}
-
+          java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-
-      # Версия ядра - пин в gradle.properties, качается на preBuild (без aar не собирается
-      # даже compile: биндинг gomobile лежит в нём).
-      - name: Run unit tests
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Verify and build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CORE_RUN: ${{ inputs.core_run }}
+          CORE_SHA: ${{ inputs.core_sha }}
         run: |
-          chmod +x gradlew
-          ./gradlew :app:test
-
-      - name: Upload test reports
-        if: failure()
-        uses: actions/upload-artifact@v7
+          set -euo pipefail
+          args=()
+          if [[ -n "$CORE_RUN" || -n "$CORE_SHA" ]]; then
+            [[ "$CORE_RUN" =~ ^[0-9]+$ && "$CORE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            repo=purkalolka/free-turn-proxy
+            meta=$(gh run view "$CORE_RUN" --repo "$repo" --json conclusion,headSha)
+            jq -e --arg sha "$CORE_SHA" '.headSha == $sha and .conclusion == "success"' <<< "$meta"
+            bundle=$(mktemp -d)
+            gh run download "$CORE_RUN" --repo "$repo" --name freeturn-migration-core --dir "$bundle"
+            [[ "$(cat "$bundle/source-sha.txt")" == "$CORE_SHA" ]]
+            mkdir -p app/libs
+            cp "$bundle/freeturn.aar" "$bundle/install.sh" "$bundle/checksums.txt" app/libs/
+            args+=(-PfreeturnAar=local)
+          fi
+          bash gradlew "${args[@]}" testDebugUnitTest lintDebug assembleDebug assembleRelease
+          find app/build/outputs/apk -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > apk-checksums.txt
+      - uses: actions/upload-artifact@v7.0.1
         with:
-          name: test-reports
-          path: app/build/reports/tests/
-          retention-days: 7
-
-  build:
-    name: Debug build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: ${{ env.JAVA_VERSION }}
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Assemble debug APKs
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: debug-apks
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 7
+          name: android-migration-build
+          path: |
+            app/build/outputs/apk/**/*.apk
+            app/build/reports/
+            apk-checksums.txt

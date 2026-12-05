@@ -10,6 +10,7 @@ import com.freeturn.app.data.config.SplitTunnelMode
 import com.freeturn.app.data.config.SshConfig
 import com.freeturn.app.data.config.TunnelTransport
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.util.UUID
 
@@ -21,14 +22,22 @@ internal object ServerJson {
         return arr.toString()
     }
 
-    fun decodeList(raw: String?): List<Server> {
+    /** Для чтения: неразборчивая строка показывается пустым списком. */
+    fun decodeList(raw: String?): List<Server> = decodeListOrNull(raw).orEmpty()
+
+    /**
+     * null - строка не разбирается как массив. Писать поверх такого списка нельзя:
+     * пустой список + новая запись молча стирали все серверы. Мусорный элемент
+     * пропускается, а не роняет весь массив.
+     */
+    fun decodeListOrNull(raw: String?): List<Server>? {
         if (raw.isNullOrBlank()) return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { decode(arr.getJSONObject(it)) }
-        } catch (_: Throwable) {
-            emptyList()
+        val arr = try {
+            JSONArray(raw)
+        } catch (_: JSONException) {
+            return null
         }
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::decode) }
     }
 
     private fun encode(p: Server): JSONObject = JSONObject().apply {
@@ -48,6 +57,7 @@ internal object ServerJson {
         put("client", JSONObject().apply {
             put("serverAddress", p.client.serverAddress)
             put("callLink", p.client.callLink)
+            put("dtlsFingerprint", p.client.dtlsFingerprint)
             put("relaySource", p.client.relaySource)
             put("otherRelayCallLink", p.client.otherRelayCallLink)
             put("provider", p.client.provider)
@@ -68,6 +78,7 @@ internal object ServerJson {
             put("wireGuardTunnelName", p.client.wireGuardTunnelName)
             put("splitTunnelMode", p.client.splitTunnelMode)
             put("splitTunnelApps", p.client.splitTunnelApps)
+            put("splitTunnelShared", p.client.splitTunnelShared)
             put("logsEnabled", p.client.logsEnabled)
             put("clientId", p.client.clientId)
         })
@@ -79,6 +90,10 @@ internal object ServerJson {
             put("obfTimingMs", p.opts.obfTimingMs)
             put("proxyMode", p.opts.proxyMode)
             put("kcp", encodeKcp(p.opts.kcp))
+            put("method", p.opts.method)
+            put("backend", p.opts.backend)
+            put("wgPort", p.opts.wgPort)
+            put("wgNet", p.opts.wgNet)
         })
     }
 
@@ -88,7 +103,7 @@ internal object ServerJson {
         val optsO = o.optJSONObject("opts") ?: JSONObject()
         return Server(
             id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
-            name = o.optString("name").ifBlank { Server.FALLBACK_NAME },
+            name = o.optString("name"),
             ssh = SshConfig(
                 ip = sshO.optString("ip"),
                 port = sshO.optInt("port", 22),
@@ -102,15 +117,15 @@ internal object ServerJson {
             ),
             client = ClientConfig(
                 serverAddress = cliO.optString("serverAddress"),
-                callLink = cliO.optString("callLink"),
+                callLink = cliO.optString("callLink", cliO.optString("vkLink")),
+                dtlsFingerprint = cliO.optString("dtlsFingerprint", cliO.optString("fingerprint")),
                 relaySource = cliO.optString("relaySource").takeIf { it == "vk" || it == "workspace" }.orEmpty(),
                 otherRelayCallLink = cliO.optString("otherRelayCallLink"),
                 provider = cliO.optString("provider", Provider.RELAY).let {
                     if (it in Provider.VALUES) it else Provider.RELAY
                 },
-                // Фоллбэки = дефолты ClientConfig (для новых полей).
-                threads = cliO.optInt("threads", 12),
-                streamsPerCred = cliO.optInt("streamsPerCred", 6),
+                threads = cliO.optInt("threads", ClientConfig.DEFAULT_THREADS),
+                streamsPerCred = cliO.optInt("streamsPerCred", ClientConfig.DEFAULT_STREAMS_PER_CRED),
                 useUdp = cliO.optBoolean("useUdp", false),
                 bond = cliO.optBoolean("bond", false),
                 localPort = cliO.optString("localPort", ClientConfig.DEFAULT_LOCAL_PORT),
@@ -132,6 +147,7 @@ internal object ServerJson {
                     if (it in SplitTunnelMode.VALUES) it else SplitTunnelMode.EXCLUDE
                 },
                 splitTunnelApps = cliO.optString("splitTunnelApps"),
+                splitTunnelShared = cliO.optBoolean("splitTunnelShared", false),
                 logsEnabled = cliO.optBoolean("logsEnabled", true),
                 clientId = cliO.optString("clientId")
             ),
@@ -146,7 +162,15 @@ internal object ServerJson {
                 proxyMode = optsO.optString("proxyMode", ProxyMode.UDP).let {
                     if (it in ProxyMode.VALUES) it else ProxyMode.UDP
                 },
-                kcp = decodeKcp(optsO.optJSONObject("kcp"))
+                kcp = decodeKcp(optsO.optJSONObject("kcp")),
+                method = optsO.optString("method", ServerMethod.DOCKER).let {
+                    if (it in ServerMethod.VALUES) it else ServerMethod.DOCKER
+                },
+                backend = optsO.optString("backend", ServerBackend.NEW).let {
+                    if (it in ServerBackend.VALUES) it else ServerBackend.NEW
+                },
+                wgPort = optsO.optInt("wgPort", ServerBackend.DEFAULT_WG_PORT),
+                wgNet = optsO.optString("wgNet").ifBlank { ServerBackend.DEFAULT_WG_NET }
             )
         )
     }

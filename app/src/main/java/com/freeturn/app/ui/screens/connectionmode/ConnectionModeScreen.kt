@@ -20,13 +20,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -51,8 +50,10 @@ import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.ProxyMode
 import com.freeturn.app.data.config.TunnelTransport
 import com.freeturn.app.data.server.ServerOpts
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.ui.components.ApplyFab
+import com.freeturn.app.ui.components.ChoiceOption
+import com.freeturn.app.ui.components.ConnectedChoiceRow
 import com.freeturn.app.ui.components.FabClearance
 import com.freeturn.app.ui.components.InlineNoticeCard
 import com.freeturn.app.ui.components.SectionLabel
@@ -60,10 +61,12 @@ import com.freeturn.app.ui.components.SettingsCard
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
 import com.freeturn.app.ui.components.SettingsEntryRow
 import com.freeturn.app.ui.components.SettingsFieldSlot
+import com.freeturn.app.ui.components.SettingsSwitchRow
 import com.freeturn.app.ui.components.UdpTcpSegmented
 import com.freeturn.app.ui.screens.splittunnel.SplitTunnelModal
 import com.freeturn.app.ui.theme.Spacing
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
+import com.freeturn.app.viewmodel.server.ServerConfigViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -73,12 +76,13 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ConnectionModeScreen(
     settingsViewModel: SettingsViewModel,
+    serverConfigViewModel: ServerConfigViewModel,
     proxyViewModel: ProxyViewModel,
     serverId: String? = null,
     onBack: (() -> Unit)? = null
 ) {
-    val snapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
-    val activeClient by settingsViewModel.clientConfig.collectAsStateWithLifecycle()
+    val snapshot by serverConfigViewModel.serversSnapshot.collectAsStateWithLifecycle()
+    val activeClient by serverConfigViewModel.clientConfig.collectAsStateWithLifecycle()
     val privacyMode by settingsViewModel.privacyMode.collectAsStateWithLifecycle()
     val status by proxyViewModel.status.collectAsStateWithLifecycle()
 
@@ -88,17 +92,14 @@ fun ConnectionModeScreen(
     val isActive = serverId == null || serverId == snapshot.activeId
 
     fun clientEdit(transform: (ClientConfig) -> ClientConfig) {
-        if (serverId != null) {
-            settingsViewModel.updateServerClient(serverId, transform)
-        } else {
-            settingsViewModel.saveClientConfig(transform(settingsViewModel.clientConfig.value), snapshot.activeId)
-        }
+        val targetId = serverId ?: snapshot.activeId ?: return
+        serverConfigViewModel.updateServerClient(targetId, transform)
     }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // userPickedVpn сохраняет выбор на время сессии (чтобы сегмент не мигал).
+    // userPickedVpn сохраняет выбор на время сессии (чтобы выбор не мигал).
     var userPickedVpn by remember(serverId, saved.tunnelTransport) { mutableStateOf<Boolean?>(null) }
     val isVpn = userPickedVpn ?: (saved.tunnelTransport == TunnelTransport.WIREGUARD)
 
@@ -109,16 +110,18 @@ fun ConnectionModeScreen(
     // Проброс и ARQ - черновики: рестарт пары клиент+сервер идёт по "Применить".
     var isTcp by remember(fieldsKey, savedOpts.proxyMode) { mutableStateOf(savedOpts.tcpMode) }
     var kcpDraft by remember(fieldsKey, savedOpts.kcp) { mutableStateOf(savedOpts.kcp) }
-    val forwardDirty = isTcp != savedOpts.tcpMode || kcpDraft != savedOpts.kcp
+    var bondDraft by remember(fieldsKey, saved.bond) { mutableStateOf(saved.bond) }
+    val forwardDirty = isTcp != savedOpts.tcpMode || kcpDraft != savedOpts.kcp || bondDraft != saved.bond
     val forwardVisible = !isVpn && forwardDirty
     val applyBlocked = if (isTcp && !kcpDraft.valid) stringResource(R.string.apply_blocked_arq) else null
 
     fun applyForward() {
         HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
-        settingsViewModel.applyForwardConfig(
+        serverConfigViewModel.applyForwardConfig(
             serverId,
             if (isTcp) ProxyMode.TCP else ProxyMode.UDP,
-            kcpDraft
+            kcpDraft,
+            bondDraft
         )
         onBack?.invoke()
     }
@@ -182,7 +185,7 @@ fun ConnectionModeScreen(
                 title = { Text(stringResource(R.string.connection_mode_title)) },
                 navigationIcon = {
                     if (onBack != null) {
-                        IconButton(onClick = onBack) {
+                        IconButton(shapes = IconButtonDefaults.shapes(), onClick = onBack) {
                             Icon(
                                 painterResource(R.drawable.arrow_back_24px),
                                 contentDescription = stringResource(R.string.back)
@@ -213,30 +216,23 @@ fun ConnectionModeScreen(
                     .padding(horizontal = Spacing.lg, vertical = Spacing.md),
                 verticalArrangement = Arrangement.spacedBy(Spacing.lg)
             ) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = !isVpn,
-                        onClick = {
-                            HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_ON)
-                            userPickedVpn = false
-                            persistWg(vpn = false)
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                    ) { Text(stringResource(R.string.mode_proxy)) }
-                    SegmentedButton(
-                        selected = isVpn,
-                        onClick = {
-                            HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_ON)
-                            userPickedVpn = true
-                            persistWg(vpn = true)
+                ConnectedChoiceRow(
+                    options = listOf(
+                        ChoiceOption(false, stringResource(R.string.mode_proxy)),
+                        ChoiceOption(true, stringResource(R.string.mode_vpn))
+                    ),
+                    selected = isVpn,
+                    onSelect = { vpn ->
+                        userPickedVpn = vpn
+                        persistWg(vpn = vpn)
+                        if (vpn) {
                             // Встроенный туннель живёт только поверх udp: иначе сервер
                             // остался бы поднят в tcp и отклонял бы наши сессии.
                             isTcp = false
-                            if (savedOpts.tcpMode) settingsViewModel.setProxyMode(serverId, ProxyMode.UDP)
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                    ) { Text(stringResource(R.string.mode_vpn)) }
-                }
+                            if (savedOpts.tcpMode) serverConfigViewModel.setProxyMode(serverId, ProxyMode.UDP)
+                        }
+                    }
+                )
 
                 Text(
                     stringResource(if (isVpn) R.string.mode_vpn_desc else R.string.mode_proxy_desc),
@@ -270,6 +266,14 @@ fun ConnectionModeScreen(
                     }
 
                     if (isTcp) {
+                        SettingsCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.bond_title),
+                                subtitle = stringResource(R.string.bond_desc),
+                                checked = bondDraft,
+                                onCheckedChange = { bondDraft = it }
+                            )
+                        }
                         KcpCard(profile = kcpDraft, onProfile = { kcpDraft = it })
                     }
                 } else {
@@ -300,12 +304,17 @@ fun ConnectionModeScreen(
     }
 
     if (showSplitSheet && isActive) {
+        val effective by serverConfigViewModel.clientConfig
+            .collectAsStateWithLifecycle()
         SplitTunnelModal(
-            mode = saved.splitTunnelMode,
-            apps = saved.splitTunnelApps,
+            mode = effective.splitTunnelMode,
+            apps = effective.splitTunnelApps,
             locked = status.busy,
-            onModeChange = settingsViewModel::setSplitTunnelMode,
-            onAppsChange = settingsViewModel::setSplitTunnelApps,
+            onModeChange = serverConfigViewModel::setSplitTunnelMode,
+            onAppsChange = serverConfigViewModel::setSplitTunnelApps,
+            shared = effective.splitTunnelShared,
+            sharedUsage = serverConfigViewModel.splitSharedUsage.collectAsStateWithLifecycle(0 to 0).value,
+            onSharedChange = serverConfigViewModel::setSplitShared,
             onDismiss = { showSplitSheet = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         )

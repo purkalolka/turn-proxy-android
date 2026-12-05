@@ -1,12 +1,15 @@
 package com.freeturn.app.viewmodel.share
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.freeturn.app.data.AppPreferences
+import com.freeturn.app.data.DnsList
 import com.freeturn.app.data.config.ClientConfig
+import com.freeturn.app.data.config.DnsMode
+import com.freeturn.app.data.config.HostPort
 import com.freeturn.app.data.config.KcpProfile
 import com.freeturn.app.data.config.ObfProfile
+import com.freeturn.app.data.config.Provider
 import com.freeturn.app.data.config.ProxyMode
 import com.freeturn.app.data.server.Server
 import com.freeturn.app.data.server.ServerOpts
@@ -14,7 +17,8 @@ import com.freeturn.app.data.config.SshConfig
 import com.freeturn.app.data.config.TunnelTransport
 import com.freeturn.app.data.share.FreeturnLink
 import com.freeturn.app.domain.share.LinkImportBus
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.viewmodel.HapticEvent
+import com.freeturn.app.viewmodel.Haptics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,7 +32,7 @@ import kotlinx.coroutines.launch
 data class ImportUiState(
     val link: FreeturnLink? = null,
     val serverName: String = "",
-    val vkLink: String = "",
+    val callLink: String = "",
     val duplicateAddress: Boolean = false,
     val duplicateConf: Boolean = false,
     val parseError: Boolean = false,
@@ -37,16 +41,15 @@ data class ImportUiState(
     val saved: Boolean = false
 ) {
     val canConfirm: Boolean
-        get() = link != null && !saving && !saved && vkLink.isNotBlank()
+        get() = link != null && !saving && !saved &&
+            (link.provider == Provider.DIRECT || callLink.isNotBlank())
 }
 
 class ImportViewModel(
     private val prefs: AppPreferences,
     bus: LinkImportBus,
-    context: Context
+    private val haptics: Haptics
 ) : ViewModel() {
-
-    private val appContext = context.applicationContext
 
     private val _uiState = MutableStateFlow(ImportUiState())
     val uiState: StateFlow<ImportUiState> = _uiState.asStateFlow()
@@ -62,14 +65,14 @@ class ImportViewModel(
 
     private suspend fun offer(raw: String) {
         if (_uiState.value.saving) return
-        FreeturnLink.parse(raw).fold(
+        FreeturnLink.parse(raw).mapCatching { it.also(::requireUsable) }.fold(
             onSuccess = { link ->
                 val servers = prefs.serversSnapshot.first().list
                 val normalizedConf = link.wgConf.trim()
                 _uiState.value = ImportUiState(
                     link = link,
                     serverName = link.name.ifBlank { link.peer.substringBefore(':') },
-                    vkLink = link.vkLink.trim(),
+                    callLink = link.callLink.trim(),
                     duplicateAddress = servers.any {
                         it.client.serverAddress.equals(link.peer, ignoreCase = true)
                     },
@@ -79,7 +82,7 @@ class ImportViewModel(
                 )
             },
             onFailure = {
-                HapticUtil.perform(appContext, HapticUtil.Pattern.ERROR)
+                haptics.perform(HapticEvent.ERROR)
                 _uiState.value = ImportUiState(parseError = true)
             }
         )
@@ -87,7 +90,7 @@ class ImportViewModel(
 
     fun setServerName(name: String) = _uiState.update { it.copy(serverName = name) }
 
-    fun setVkLink(value: String) = _uiState.update { it.copy(vkLink = value) }
+    fun setCallLink(value: String) = _uiState.update { it.copy(callLink = value) }
 
     fun confirm(fallbackName: String) {
         val st = _uiState.value
@@ -95,16 +98,19 @@ class ImportViewModel(
         if (!st.canConfirm) return
         _uiState.update { it.copy(saving = true, saveError = false) }
         viewModelScope.launch {
-            try {
+            val saved = try {
                 prefs.addServer(buildServer(link, st, fallbackName), activate = true)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                HapticUtil.perform(appContext, HapticUtil.Pattern.ERROR)
+            } catch (_: Exception) {
+                null
+            }
+            if (saved == null) {
+                haptics.perform(HapticEvent.ERROR)
                 _uiState.update { it.copy(saving = false, saveError = true) }
                 return@launch
             }
-            HapticUtil.perform(appContext, HapticUtil.Pattern.SUCCESS)
+            haptics.perform(HapticEvent.SUCCESS)
             _uiState.update { it.copy(saving = false, saved = true) }
         }
     }
@@ -114,6 +120,16 @@ class ImportViewModel(
         _uiState.value = ImportUiState()
     }
 
+    // Незнакомый провайдер или непригодную обфускацию отбиваем на входе: профиль
+    // стартовал бы с конфигом, который отвергнет ядро или сервер.
+    private fun requireUsable(link: FreeturnLink) {
+        require(link.provider in Provider.VALUES || link.provider == "workspace") { "unknown provider" }
+        require(!link.bond || (link.mode == ProxyMode.TCP && link.wgConf.isBlank())) { "bond requires TCP proxy" }
+        if (link.obfProfile.isBlank() || link.obfProfile == ObfProfile.NONE) return
+        require(link.obfProfile in ObfProfile.VALUES) { "unknown obf profile" }
+        require(ObfProfile.isValidKey(link.obfKey)) { "bad obf key" }
+    }
+
     private fun buildServer(link: FreeturnLink, st: ImportUiState, fallbackName: String): Server {
         val wgConf = link.wgConf.trim()
         return Server(
@@ -121,9 +137,12 @@ class ImportViewModel(
             ssh = SshConfig(),
             client = ClientConfig(
                 serverAddress = link.peer,
-                vkLink = st.vkLink.trim(),
-                provider = link.provider,
+                callLink = st.callLink.trim(),
+                dtlsFingerprint = link.dtlsFingerprint,
+                provider = if (link.provider == "workspace") Provider.RELAY else link.provider,
+                relaySource = if (link.provider == "workspace") "workspace" else "",
                 useUdp = link.transport == "udp",
+                bond = link.bond,
                 threads = link.n.takeIf { it > 0 } ?: ClientConfig.DEFAULT_THREADS,
                 streamsPerCred = link.streamsPerCred.takeIf { it > 0 }
                     ?: ClientConfig.DEFAULT_STREAMS_PER_CRED,
@@ -138,6 +157,7 @@ class ImportViewModel(
             opts = ServerOpts(
                 obfProfile = link.obfProfile.ifBlank { ObfProfile.NONE },
                 obfKey = link.obfKey,
+                obfTimingMs = link.obfTimingMs.coerceIn(0, ObfProfile.TIMING_MAX),
                 proxyMode = if (link.mode == ProxyMode.TCP) ProxyMode.TCP else ProxyMode.UDP,
                 kcp = link.kcp ?: KcpProfile.DEFAULT
             )

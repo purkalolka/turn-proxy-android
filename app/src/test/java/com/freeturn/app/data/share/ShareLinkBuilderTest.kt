@@ -10,18 +10,32 @@ import org.junit.Test
 
 class ShareLinkBuilderTest {
 
+    @Test
+    fun `bond is shared only for TCP without a WG config`() {
+        val srv = Server(
+            name = "bond",
+            client = ClientConfig(serverAddress = "1.2.3.4:56000", bond = true),
+            opts = ServerOpts(proxyMode = ProxyMode.TCP)
+        )
+        fun shared(server: Server, wg: String? = null) =
+            FreeturnLink.parse(ShareLinkBuilder.build(server, ShareInfo(), "guest", wg)).getOrThrow()
+        assertEquals(true, shared(srv).bond)
+        assertEquals(false, shared(srv.copy(opts = ServerOpts())).bond)
+        assertEquals(false, shared(srv, "[Interface]\nAddress=10.8.0.2/32").bond)
+    }
+
     private val key = "ab".repeat(32)
 
     private fun server(
         useUdp: Boolean = false,
-        vkLink: String = "",
+        callLink: String = "",
         opts: ServerOpts = ServerOpts()
     ) = Server(
         name = "Мой сервер",
         client = ClientConfig(
             serverAddress = "1.2.3.4:56000",
             useUdp = useUdp,
-            vkLink = vkLink
+            callLink = callLink
         ),
         opts = opts
     )
@@ -135,19 +149,19 @@ class ShareLinkBuilderTest {
     }
 
     @Test
-    fun `vk link stays out of the link by default`() {
-        val srv = server(vkLink = "https://vk.com/call/abc")
+    fun `call link stays out of the link by default`() {
+        val srv = server(callLink = "https://call.example/call/abc")
         val link = FreeturnLink.parse(ShareLinkBuilder.build(srv, ShareInfo(), "u", null)).getOrThrow()
-        assertEquals("", link.vkLink)
+        assertEquals("", link.callLink)
     }
 
     @Test
-    fun `vk link from the field carried over`() {
-        val srv = server(vkLink = " https://vk.com/call/abc ")
+    fun `call link from the field carried over`() {
+        val srv = server(callLink = " https://call.example/call/abc ")
         val link = FreeturnLink.parse(
-            ShareLinkBuilder.build(srv, ShareInfo(), "u", null, vkLink = " https://vk.com/call/own ")
+            ShareLinkBuilder.build(srv, ShareInfo(), "u", null, callLink = " https://call.example/call/own ")
         ).getOrThrow()
-        assertEquals("https://vk.com/call/own", link.vkLink)
+        assertEquals("https://call.example/call/own", link.callLink)
     }
 
     @Test

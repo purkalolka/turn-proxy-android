@@ -22,6 +22,7 @@ internal fun NavGraphBuilder.homeGraph(
         composable<Home> { entry ->
             HomeScreen(
                 settingsViewModel = settingsViewModel,
+                serverConfigViewModel = serverConfigViewModel,
                 proxyViewModel = proxyViewModel,
                 vkAuthViewModel = vkAuthViewModel,
                 // Хаб живёт в графе настроек. Прямой navigate отсюда пушил бы settings-экраны

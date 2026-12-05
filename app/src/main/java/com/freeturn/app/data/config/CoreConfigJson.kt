@@ -2,6 +2,7 @@ package com.freeturn.app.data.config
 
 import com.freeturn.app.data.DnsList
 import com.freeturn.app.data.server.ServerOpts
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -19,19 +20,20 @@ data class CoreConfigJson(
     val routes: Boolean,
     val turn: Turn,
     val proxy: Proxy,
-    val vk: Vk,
+    @SerialName("vk") val relay: Relay,
     val obf: Obf,
     val dns: Dns,
     val log: Log,
     /** Только для `proxy.mode = tcp`: в udp ядро отвергает любое отличие от своего дефолта. */
     val kcp: Kcp? = null,
     val tunnel: Tunnel,
+    val dtlsFingerprint: String? = null,
 ) {
     @Serializable
     data class Turn(val n: Int, val transport: String, val host: String, val port: String)
 
     @Serializable
-    data class Proxy(val mode: String, val listen: String)
+    data class Proxy(val mode: String, val listen: String, val bond: Boolean? = null)
 
     @Serializable
     data class Kcp(
@@ -46,7 +48,7 @@ data class CoreConfigJson(
     )
 
     @Serializable
-    data class Vk(
+    data class Relay(
         val links: List<String>,
         val streamsPerCred: Int,
         val platform: String,
@@ -65,8 +67,7 @@ data class CoreConfigJson(
     data class Tunnel(val mode: String, val config: String, val mtu: Int)
 
     companion object {
-        // Все поля явно: пропущенное ядро молча заменит своим дефолтом. Исключение -
-        // kcp: null не сериализуется, и дефолты ARQ остаются за ядром.
+        // null в kcp/bond опускается ради дефолтов ядра и совместимости со старыми AAR.
         private val json = Json { encodeDefaults = true; explicitNulls = false }
 
         const val TRANSPORT_TCP = "tcp"
@@ -74,8 +75,26 @@ data class CoreConfigJson(
         const val PROXY_MODE_TCP = "tcp"
         const val PROXY_MODE_UDP = "udp"
         const val TUNNEL_MODE_NONE = "none"
-        const val TUNNEL_MODE_WG = "wg"
+        const val TUNNEL_MODE_AWG = "awg"
         const val PLATFORM_MOBILE = "mobile"
+
+        // Зеркало amnezia-ключей парсера ядра (internal/tunnel/wgconf). Только для
+        // подписи в UI: ядру всегда уходит awg, так что расхождение не рвёт связь.
+        private val AMNEZIA_CONFIG_KEYS = setOf(
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
+            "h1", "h2", "h3", "h4", "headerprotectionkey",
+            "i1", "i2", "i3", "i4", "i5",
+            "contentpaddingaddition", "rekeyaftertime", "rekeytimeout",
+            "rejectaftertime", "keepalivetimeout", "maxhandshakeattempts",
+            "randomtrailers", "disablecookies"
+        )
+
+        fun isAmneziaConfig(conf: String): Boolean =
+            conf.lineSequence().any { rawLine ->
+                val line = rawLine.substringBefore('#').substringBefore(';').trim()
+                val key = line.substringBefore('=').trim().lowercase()
+                key in AMNEZIA_CONFIG_KEYS
+            }
 
         fun encode(cfg: CoreConfigJson): String = json.encodeToString(cfg)
     }
@@ -92,20 +111,16 @@ fun ClientConfig.toCoreJson(
     carrierDns: String? = null,
     ownClientId: String = "",
 ): String {
-    val manualDns = DnsList.normalize(customDns)
-    val dnsServers = when {
-        manualDns.isNotBlank() -> manualDns.split(",")
-        useCarrierDns -> carrierDns?.split(",").orEmpty()
-        else -> emptyList()
-    }.map { it.trim() }.filter { it.isNotEmpty() }
+    val dnsServers = coreDnsServers { carrierDns }
 
-    val obfOn = srv.obfEnabled && ObfProfile.isValidKey(srv.obfKey)
+    val obfOn = srv.obfEnabled
     // Ядро поднимает встроенный туннель только поверх udp; UI тоже гасит выбор tcp.
     val tcpMode = srv.tcpMode && !wireGuardActive
 
     return CoreConfigJson.encode(
         CoreConfigJson(
             peer = serverAddress,
+            dtlsFingerprint = dtlsFingerprint.trim().takeIf { it.isNotEmpty() },
             clientId = clientId.ifBlank { ownClientId },
             // Подписок в приложении нет: узел всегда задан руками или ссылкой.
             subUrl = "",
@@ -114,7 +129,8 @@ fun ClientConfig.toCoreJson(
             routes = false,
             turn = CoreConfigJson.Turn(
                 // Поле обязательное, а CLI без -n брал свой дефолт.
-                n = threads.takeIf { it > 0 } ?: ClientConfig.DEFAULT_THREADS,
+                n = if (provider == Provider.DIRECT) ClientConfig.DIRECT_THREADS
+                else threads.takeIf { it > 0 } ?: ClientConfig.DEFAULT_THREADS,
                 transport = if (useUdp) CoreConfigJson.TRANSPORT_UDP else CoreConfigJson.TRANSPORT_TCP,
                 host = if (magicSwitch) magicTurn.trim() else "",
                 port = "",
@@ -124,9 +140,11 @@ fun ClientConfig.toCoreJson(
                 // В туннельном режиме порт не биндится (ядро берёт in-memory pipe),
                 // но валидацию проходит и нужен прокси-режиму.
                 listen = localPort,
+                // Выключенный bond не отправляем: старые AAR отвергают незнакомые поля.
+                bond = if (tcpMode && bond) true else null,
             ),
-            vk = CoreConfigJson.Vk(
-                links = listOf(vkLink),
+            relay = CoreConfigJson.Relay(
+                links = listOf(callLink),
                 streamsPerCred = streamsPerCred.takeIf { it > 0 }
                     ?: ClientConfig.DEFAULT_STREAMS_PER_CRED,
                 platform = CoreConfigJson.PLATFORM_MOBILE,
@@ -141,13 +159,24 @@ fun ClientConfig.toCoreJson(
             log = CoreConfigJson.Log(debug = debugMode),
             kcp = if (tcpMode) srv.kcp.toCoreJson() else null,
             tunnel = CoreConfigJson.Tunnel(
-                mode = if (wireGuardActive) CoreConfigJson.TUNNEL_MODE_WG
+                // Бэкенд туннеля один: awg лишь не глушит маскировку, на чистом
+                // WG-конфиге равен wg - а wg молча срезал бы amnezia-параметры.
+                mode = if (wireGuardActive) CoreConfigJson.TUNNEL_MODE_AWG
                 else CoreConfigJson.TUNNEL_MODE_NONE,
                 config = if (wireGuardActive) wireGuardConfig else "",
                 mtu = ClientConfig.WG_MTU,
             ),
         )
     )
+}
+
+fun ClientConfig.coreDnsServers(carrierDns: () -> String?): List<String> {
+    val manualDns = DnsList.normalize(customDns)
+    return when {
+        manualDns.isNotBlank() -> manualDns.split(",")
+        useCarrierDns -> carrierDns()?.split(",").orEmpty()
+        else -> emptyList()
+    }.map { it.trim() }.filter { it.isNotEmpty() }
 }
 
 private fun KcpProfile.toCoreJson() = CoreConfigJson.Kcp(

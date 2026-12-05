@@ -16,8 +16,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
 
-class ProxyTileService : TileService() {
+class ProxyTileService : TileService(), KoinComponent {
+
+    private val store: ProxyStore by inject()
 
     private var scope: CoroutineScope? = null
     private var running = false
@@ -28,7 +32,7 @@ class ProxyTileService : TileService() {
         // второй collector на том же тайле.
         scope?.cancel()
         scope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { s ->
-            ProxyStore.status
+            store.status
                 .map { it.busy }
                 .distinctUntilChanged()
                 .onEach { busy ->
@@ -52,7 +56,7 @@ class ProxyTileService : TileService() {
             return
         }
         // START - через activity-трамплин: согласие на VPN спрашивается только оттуда.
-        val intent = ProxyShortcutActivity.startIntent(this)
+        val intent = ProxyTrampolineActivity.startIntent(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startActivityAndCollapse(
                 PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
@@ -71,7 +75,7 @@ class ProxyTileService : TileService() {
         tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = getString(R.string.tile_service_label)
         tile.contentDescription = tile.label
-        tile.icon = Icon.createWithResource(this, R.drawable.ic_qs_tile_nearby)
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_freeturn)
         tile.updateTile()
     }
 }

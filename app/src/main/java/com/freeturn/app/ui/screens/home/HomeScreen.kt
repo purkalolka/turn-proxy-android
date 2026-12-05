@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.freeturn.app.data.config.Provider
 import com.freeturn.app.data.config.SplitTunnelMode
 import com.freeturn.app.domain.proxy.ProxyPhase
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
@@ -61,6 +62,7 @@ import com.freeturn.app.ui.theme.Spacing
 @Composable
 fun HomeScreen(
     settingsViewModel: SettingsViewModel,
+    serverConfigViewModel: ServerConfigViewModel,
     proxyViewModel: ProxyViewModel,
     vkAuthViewModel: VkAuthViewModel,
     onOpenServerSettings: (String) -> Unit,
@@ -72,12 +74,13 @@ fun HomeScreen(
     val traffic by proxyViewModel.traffic.collectAsStateWithLifecycle()
     val ping by proxyViewModel.ping.collectAsStateWithLifecycle()
     val uptimeText = rememberProxyUptime(status.connectedSince)
-    val clientConfig by settingsViewModel.clientConfig.collectAsStateWithLifecycle()
+    val clientConfig by serverConfigViewModel.clientConfig.collectAsStateWithLifecycle()
     val updateState by settingsViewModel.updateState.collectAsStateWithLifecycle()
     val suppressUpdatePrompt by settingsViewModel.suppressUpdatePrompt.collectAsStateWithLifecycle()
     val privacyMode by settingsViewModel.privacyMode.collectAsStateWithLifecycle()
+    val season = rememberDecorSeason()
     val seasonalDecor by settingsViewModel.seasonalDecor.collectAsStateWithLifecycle()
-    val serversSnapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
+    val serversSnapshot by serverConfigViewModel.serversSnapshot.collectAsStateWithLifecycle()
 
     RequestStartupPermissions(settingsViewModel)
 
@@ -153,7 +156,7 @@ fun HomeScreen(
                     vkDisplayName = vkAuth.profile.displayName,
                     vkAvatarPath = vkAuth.profile.avatarPath,
                     onApplyServer = { id ->
-                        settingsViewModel.applyServer(id)
+                        serverConfigViewModel.applyServer(id)
                         scope.launch { sheetScaffoldState.bottomSheetState.partialExpand() }
                     },
                     onOpenServerSettings = { id ->
@@ -163,7 +166,7 @@ fun HomeScreen(
                     },
                     onSaveCallLink = { serverConfigViewModel.setActiveCallLink(it) },
                     onSetProvider = { serverConfigViewModel.setActiveProvider(it) },
-                    onSetWorkspace = { serverConfigViewModel.setActiveWorkspace(it) },
+                    onSetRelaySource = serverConfigViewModel::setActiveRelaySource,
                     onOpenVkAccount = {
                         scope.launch { sheetScaffoldState.bottomSheetState.partialExpand() }
                         vkAuthViewModel.openAccountSheet()
@@ -180,12 +183,15 @@ fun HomeScreen(
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = HeroAboveBottomArrangement
                 ) {
                     ConnectionHero(
                         status = status,
                         uptimeText = uptimeText,
+                        // direct - всегда один поток, счётчик ничего не сообщает.
+                        showStreams = clientConfig.provider != Provider.DIRECT,
                         decorEnabled = seasonalDecor,
+                        season = season,
                         onToggle = {
                             // Любая непокоящаяся фаза (включая ожидание входа и старт) - остановка.
                             if (status.busy) {
@@ -226,9 +232,17 @@ fun HomeScreen(
                             traffic = traffic,
                             ping = ping,
                             onPingClick = proxyViewModel::refreshPing,
+                            onPingOutside = {
+                                scope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(com.freeturn.app.R.string.ping_outside)
+                                    )
+                                }
+                            },
                             modifier = Modifier
-                                .heightIn(min = StatsCardMinHeight)
                                 .padding(top = Spacing.lg)
+                                .heightIn(min = StatsCardMinHeight)
                         )
                         if (clientConfig.wireGuardActive) {
                             SplitTunnelChip(
@@ -255,8 +269,11 @@ fun HomeScreen(
             mode = clientConfig.splitTunnelMode,
             apps = clientConfig.splitTunnelApps,
             locked = status.busy,
-            onModeChange = settingsViewModel::setSplitTunnelMode,
-            onAppsChange = settingsViewModel::setSplitTunnelApps,
+            onModeChange = serverConfigViewModel::setSplitTunnelMode,
+            onAppsChange = serverConfigViewModel::setSplitTunnelApps,
+            shared = clientConfig.splitTunnelShared,
+            sharedUsage = serverConfigViewModel.splitSharedUsage.collectAsStateWithLifecycle(0 to 0).value,
+            onSharedChange = serverConfigViewModel::setSplitShared,
             onDismiss = { showSplitSheet.value = false },
             containerColor = sheetColor
         )

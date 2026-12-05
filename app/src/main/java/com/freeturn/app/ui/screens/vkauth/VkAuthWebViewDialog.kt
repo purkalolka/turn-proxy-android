@@ -12,7 +12,6 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.util.Log
 import android.view.ViewGroup
-import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -109,10 +108,16 @@ fun VkAuthWebViewDialog(
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val physical = findPhysicalNetwork(cm)
         if (physical != null) {
-            runCatching { cm.bindProcessToNetwork(physical) }
+            try {
+                cm.bindProcessToNetwork(physical)
+            } catch (_: Exception) {
+            }
         }
         onDispose {
-            runCatching { cm.bindProcessToNetwork(null) }
+            try {
+                cm.bindProcessToNetwork(null)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -378,9 +383,9 @@ private fun VkLoginWebView(
                 @Suppress("DEPRECATION")
                 settings.databaseEnabled = true
                 settings.loadsImagesAutomatically = true
-                settings.javaScriptCanOpenWindowsAutomatically = true
+                settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.setSupportMultipleWindows(false)
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.allowContentAccess = false
                 settings.allowFileAccess = false
                 applyChromeClientIdentity(settings)
@@ -390,16 +395,7 @@ private fun VkLoginWebView(
                         onProgress(newProgress / 100f)
                     }
 
-                    override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                        if (BuildConfig.DEBUG) {
-                            Log.d(
-                                VK_LOG_TAG,
-                                "console[${consoleMessage.messageLevel()}] ${consoleMessage.message()} " +
-                                    "(${redactUrl(consoleMessage.sourceId())}:${consoleMessage.lineNumber()})"
-                            )
-                        }
-                        return super.onConsoleMessage(consoleMessage)
-                    }
+
                 }
                 webViewClient = object : WebViewClient() {
                     private var mainFrameFailed = false
@@ -414,7 +410,7 @@ private fun VkLoginWebView(
                             Log.d(
                                 VK_LOG_TAG,
                                 "nav main=${request.isForMainFrame} redir=${request.isRedirect} " +
-                                    "gesture=${request.hasGesture()} action=$action url=${redactUrl(rawUrl)}"
+                                    "gesture=${request.hasGesture()} action=${action::class.simpleName} url=${redactUrl(rawUrl)}"
                             )
                         }
                         return when (action) {
@@ -425,6 +421,16 @@ private fun VkLoginWebView(
                             }
                             VkNavAction.Block -> true
                         }
+                    }
+
+                    override fun onReceivedSslError(
+                        view: WebView,
+                        handler: android.webkit.SslErrorHandler,
+                        error: android.net.http.SslError,
+                    ) {
+                        handler.cancel()
+                        mainFrameFailed = true
+                        onPageError(true)
                     }
 
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
@@ -536,13 +542,14 @@ private fun applyChromeClientIdentity(settings: WebSettings) {
     }
 
     if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-        runCatching {
+        try {
             WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+        } catch (_: Exception) {
         }
     }
 
     if (existingMetadata != null) {
-        runCatching {
+        try {
             val (major, full) = extractChromeVersion(cleanUa) ?: ("146" to "146.0.0.0")
             val updatedBrands = existingMetadata.brandVersionList
                 .map { bv ->
@@ -583,25 +590,16 @@ private fun applyChromeClientIdentity(settings: WebSettings) {
                 val brands = updatedBrands.joinToString { "${it.brand}/${it.majorVersion}" }
                 Log.d(VK_LOG_TAG, "UA metadata applied brands=[$brands]")
             }
+        } catch (_: Exception) {
         }
     }
 }
 
 private const val VK_LOG_TAG = "VkAuthWebView"
 
-/** Оставляет scheme://host/path и имена query-параметров (без значений) для безопасного debug-лога. */
+/** Диагностика входа показывает только origin. */
 private fun redactUrl(raw: String?): String {
-    if (raw.isNullOrBlank()) return "<empty>"
-    val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return raw.take(40)
-    val base = buildString {
-        if (!uri.scheme.isNullOrBlank()) append(uri.scheme).append("://")
-        if (!uri.host.isNullOrBlank()) append(uri.host)
-        if (!uri.path.isNullOrBlank()) append(uri.path)
-    }.ifBlank { raw.take(40) }
-    val keys = uri.rawQuery
-        ?.split('&')
-        ?.mapNotNull { it.substringBefore('=').takeIf(String::isNotBlank) }
-        ?.distinct()
-        ?.joinToString(",")
-    return if (keys.isNullOrEmpty()) base else "$base?keys=[$keys]"
+    val uri = raw?.let { runCatching { java.net.URI(it) }.getOrNull() }
+    val host = uri?.host ?: return "<url>"
+    return "${uri.scheme}://$host"
 }

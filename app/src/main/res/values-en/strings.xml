@@ -439,6 +439,8 @@
     <string name="traffic_speed">↓ %1$s/s   ↑ %2$s/s</string>
     <string name="traffic_total">Received %1$s · Sent %2$s</string>
     <string name="traffic_rate">%1$s/s</string>
+    <string name="traffic_rx_cd">Download: %1$s</string>
+    <string name="traffic_tx_cd">Upload: %1$s</string>
     <string name="ping_value">%1$d ms</string>
     <string name="ping_none">— ms</string>
     <string name="ping_cd">Ping, tap to refresh</string>
@@ -576,6 +578,8 @@
     <string name="battery_opt_off">Not allowed - the tunnel drops in sleep mode</string>
     <string name="auto_connect_title">Connect on launch</string>
     <string name="auto_connect_desc">Restore the session when the app opens if the system dropped it</string>
+    <string name="notification_speed_title">Speed in notification</string>
+    <string name="notification_speed_desc">Show live tunnel speed and traffic in the notification shade</string>
     <string name="app_section_prompts">Prompts</string>
     <string name="suppress_update_prompt_title">Do not offer updates</string>
     <string name="suppress_update_prompt_desc">Do not show the update suggestion dialog</string>
@@ -614,4 +618,10 @@
     <string name="v5_setup_notice_title">Upgrading to FreeTurn 5</string>
     <string name="v5_setup_notice_message">Version 5 is not compatible with your previous setup: the servers and connection profiles you added will not work and have to be set up from scratch.\n\nAdd your server again or import a new connection link in the Connection (+) tab, then review your VPN and split tunneling settings.\n\nThis message is shown once.</string>
     <string name="v5_setup_notice_confirm">Got it</string>
+    <string name="dtls_fingerprint">DTLS certificate fingerprint</string>
+    <string name="relay_source_auto">Auto</string>
+    <string name="proxy_workspace_captcha">The meeting requires a CAPTCHA. Open it in VK WorkSpace.</string>
+    <string name="proxy_pin_mismatch">The server DTLS certificate does not match the saved fingerprint.</string>
+    <string name="proxy_server_upgrade">The server did not acknowledge the client ID. Check the FreeTurn server version.</string>
+    <string name="proxy_invalid_provider_link">This invite does not match the selected provider.</string>
 </resources>

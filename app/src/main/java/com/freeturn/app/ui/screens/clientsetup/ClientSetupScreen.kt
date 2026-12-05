@@ -18,18 +18,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,15 +42,15 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.Provider
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
 import com.freeturn.app.ui.theme.Spacing
 import com.freeturn.app.viewmodel.server.ServerViewModel
+import com.freeturn.app.viewmodel.server.ServerConfigViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -53,15 +58,16 @@ import kotlinx.coroutines.delay
 @Composable
 fun ClientSetupScreen(
     settingsViewModel: SettingsViewModel,
+    serverConfigViewModel: ServerConfigViewModel,
     serverViewModel: ServerViewModel,
     // null = активный сервер; не-null = конкретный сервер по id (Settings-флоу).
     serverId: String? = null,
     onBack: (() -> Unit)? = null
 ) {
-    val snapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
-    val activeClient by settingsViewModel.clientConfig.collectAsStateWithLifecycle()
+    val snapshot by serverConfigViewModel.serversSnapshot.collectAsStateWithLifecycle()
+    val activeClient by serverConfigViewModel.clientConfig.collectAsStateWithLifecycle()
     val sshConfig by serverViewModel.sshConfig.collectAsStateWithLifecycle()
-    val activeProxyListen by settingsViewModel.proxyListen.collectAsStateWithLifecycle()
+    val activeProxyListen by serverConfigViewModel.proxyListen.collectAsStateWithLifecycle()
     val privacyMode by settingsViewModel.privacyMode.collectAsStateWithLifecycle()
 
     // Источник данных: конкретный сервер по id либо активный.
@@ -70,21 +76,18 @@ fun ClientSetupScreen(
     val effSshIp = server?.ssh?.ip ?: sshConfig.ip
     val effProxyListen = server?.proxyListen ?: activeProxyListen
 
-    // Единая точка записи client-конфига: сервер by-id либо активный.
     fun clientEdit(transform: (ClientConfig) -> ClientConfig) {
-        if (serverId != null) {
-            settingsViewModel.updateServerClient(serverId, transform)
-        } else {
-            settingsViewModel.saveClientConfig(transform(settingsViewModel.clientConfig.value), snapshot.activeId)
-        }
+        val targetId = serverId ?: snapshot.activeId ?: return
+        serverConfigViewModel.updateServerClient(targetId, transform)
     }
 
     val context = LocalContext.current
 
     // remember (не rememberSaveable), чтобы не восстанавливать stale-поля из bundle.
     val fieldsKey = serverId ?: snapshot.activeId
+    var dtlsFingerprint by remember(fieldsKey) { mutableStateOf(saved.dtlsFingerprint) }
     var serverAddress by remember(fieldsKey) { mutableStateOf(saved.serverAddress) }
-    var vkLink       by remember(fieldsKey) { mutableStateOf(saved.vkLink) }
+    var callLink       by remember(fieldsKey) { mutableStateOf(saved.callLink) }
     var threads      by remember(fieldsKey) { mutableFloatStateOf(saved.threads.toFloat()) }
     var streamsPerCred by remember(fieldsKey) { mutableFloatStateOf(saved.streamsPerCred.toFloat()) }
     var localPort    by remember(fieldsKey) { mutableStateOf(saved.localPort) }
@@ -96,8 +99,9 @@ fun ClientSetupScreen(
     var fieldsDirty by remember(fieldsKey) { mutableStateOf(false) }
     LaunchedEffect(fieldsKey, saved) {
         if (fieldsDirty) return@LaunchedEffect
+        dtlsFingerprint = saved.dtlsFingerprint
         serverAddress = saved.serverAddress
-        vkLink = saved.vkLink
+        callLink = saved.callLink
         threads = saved.threads.toFloat()
         streamsPerCred = saved.streamsPerCred.toFloat()
         localPort = saved.localPort
@@ -114,15 +118,11 @@ fun ClientSetupScreen(
         }
     }
 
-    // Авто-сохранение с дебаунсом 600 мс.
-    LaunchedEffect(
-        fieldsKey, serverAddress, vkLink, threads, streamsPerCred, localPort, magicTurn, customDns
-    ) {
-        if (!fieldsDirty) return@LaunchedEffect
-        delay(600)
+    fun persistFields() {
         clientEdit { current ->
             current.withCallLink(callLink).copy(
                 serverAddress = serverAddress.trim(),
+                dtlsFingerprint = dtlsFingerprint.trim(),
                 threads       = threads.roundToInt(),
                 streamsPerCred = streamsPerCred.roundToInt(),
                 localPort     = localPort.trim(),
@@ -130,6 +130,21 @@ fun ClientSetupScreen(
                 customDns     = customDns.trim()
             )
         }
+    }
+
+    var pendingSave by remember(fieldsKey) { mutableStateOf(false) }
+    LaunchedEffect(
+        fieldsKey, serverAddress, dtlsFingerprint, callLink, threads, streamsPerCred, localPort, magicTurn, customDns
+    ) {
+        if (!fieldsDirty) return@LaunchedEffect
+        pendingSave = true
+        delay(600)
+        persistFields()
+        pendingSave = false
+    }
+    val flush by rememberUpdatedState { persistFields() }
+    DisposableEffect(Unit) {
+        onDispose { if (pendingSave) flush() }
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -141,7 +156,7 @@ fun ClientSetupScreen(
                 title = { Text(stringResource(R.string.provider_connection_settings)) },
                 navigationIcon = {
                     if (onBack != null) {
-                        IconButton(onClick = onBack) {
+                        IconButton(shapes = IconButtonDefaults.shapes(), onClick = onBack) {
                             Icon(
                                 painterResource(R.drawable.arrow_back_24px),
                                 contentDescription = stringResource(R.string.back)
@@ -172,33 +187,42 @@ fun ClientSetupScreen(
                 ConnectionCard(
                     serverAddress = serverAddress,
                     onServerAddress = { serverAddress = it; fieldsDirty = true },
-                    showVkLink = saved.provider == Provider.VK,
-                    vkLink = vkLink,
-                    onVkLink = { vkLink = it; fieldsDirty = true },
+                    showCallLink = saved.provider == Provider.RELAY,
+                    callLink = callLink,
+                    onCallLink = { callLink = it; fieldsDirty = true },
                     localPort = localPort,
                     onLocalPort = { localPort = it; fieldsDirty = true },
                     privacyMode = privacyMode
                 )
 
-                PerformanceCard(
-                    threads = threads,
-                    // потоки-на-аккаунт не могут превышать общее число потоков
-                    onThreads = {
-                        threads = it
-                        if (streamsPerCred > it) streamsPerCred = it
-                        fieldsDirty = true
-                    },
-                    streamsPerCred = streamsPerCred,
-                    onStreamsPerCred = { streamsPerCred = it.coerceAtMost(threads); fieldsDirty = true },
-                    onTick = { HapticUtil.perform(context, HapticUtil.Pattern.SELECTION) }
+                OutlinedTextField(
+                    value = dtlsFingerprint,
+                    onValueChange = { dtlsFingerprint = it; fieldsDirty = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.dtls_fingerprint)) },
+                    placeholder = { Text("sha256:…") },
+                    singleLine = true,
                 )
+
+                // В direct поток всегда один (toCoreJson) - настраивать нечего.
+                if (saved.provider == Provider.RELAY) {
+                    PerformanceCard(
+                        threads = threads,
+                        // потоки-на-аккаунт не могут превышать общее число потоков
+                        onThreads = {
+                            threads = it
+                            if (streamsPerCred > it) streamsPerCred = it
+                            fieldsDirty = true
+                        },
+                        streamsPerCred = streamsPerCred,
+                        onStreamsPerCred = { streamsPerCred = it.coerceAtMost(threads); fieldsDirty = true },
+                        onTick = { HapticUtil.perform(context, HapticUtil.Pattern.SELECTION) }
+                    )
+                }
 
                 DnsCard(
                     dnsMode = saved.dnsMode,
-                    onDnsMode = { mode ->
-                        HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_ON)
-                        clientEdit { it.copy(dnsMode = mode) }
-                    },
+                    onDnsMode = { mode -> clientEdit { it.copy(dnsMode = mode) } },
                     customDns = customDns,
                     onCustomDns = { customDns = it; fieldsDirty = true },
                     useCarrierDns = saved.useCarrierDns,
@@ -218,7 +242,7 @@ fun ClientSetupScreen(
                     )
                 }
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(Spacing.xxl))
             }
         }
     }

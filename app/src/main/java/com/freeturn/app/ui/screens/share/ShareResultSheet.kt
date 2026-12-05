@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.freeturn.app.R
 import com.freeturn.app.data.config.ObfProfile
 import com.freeturn.app.data.share.ShareInfo
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.ui.components.ProtocolPills
 import com.freeturn.app.ui.components.QrCode
 import com.freeturn.app.ui.theme.LocalReducedMotion
@@ -92,11 +94,11 @@ fun ShareResultSheet(result: ShareResult, shareInfo: ShareInfo?, onDismiss: () -
                 textAlign = TextAlign.Center
             )
 
-            // Протокол - по факту выданного доступа (result.isWg), обфускация - из share-info.
+            // Протокол - по факту выданного доступа (result.protocol), обфускация - из share-info.
             val obfOn = shareInfo?.let {
                 it.obfProfile.isNotEmpty() && it.obfProfile != ObfProfile.NONE
             } ?: false
-            ProtocolPills(wg = result.isWg, obfOn = obfOn)
+            ProtocolPills(protocol = result.protocol, obfOn = obfOn)
 
             Text(
                 stringResource(R.string.share_result_desc),
@@ -142,6 +144,7 @@ fun ShareResultSheet(result: ShareResult, shareInfo: ShareInfo?, onDismiss: () -
 
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.lg)) {
                 FilledTonalIconButton(
+                    shapes = IconButtonDefaults.shapes(),
                     onClick = {
                         HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
                         // Ссылка несёт WG PrivateKey и obf-ключ - прячем из превью буфера.
@@ -155,6 +158,7 @@ fun ShareResultSheet(result: ShareResult, shareInfo: ShareInfo?, onDismiss: () -
                     )
                 }
                 FilledIconButton(
+                    shapes = IconButtonDefaults.shapes(),
                     onClick = {
                         HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
                         val send = Intent(Intent.ACTION_SEND).apply {

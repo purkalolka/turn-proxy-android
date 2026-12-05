@@ -24,18 +24,19 @@ android {
         // gomobile собирает ядро с -androidapi 24.
         minSdk = 24
         targetSdk = 37
-        versionName = "4.3.2" // x-release-please-version
-        // Производный от versionName (M*10000+m*100+p) - release-please бампит только строку версии
-        versionCode = versionName!!.split(".").let { (ma, mi, pa) ->
-            ma.toInt() * 10000 + mi.toInt() * 100 + pa.toInt()
-        }
+        versionName = "6.0.0-mvp.1"
+        versionCode = 60000
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            if (providers.gradleProperty("freeturnEmulator").orNull == "true") {
+                include("x86_64")
+            } else {
+                include("arm64-v8a", "armeabi-v7a")
+            }
             isUniversalApk = false
         }
     }
@@ -47,6 +48,7 @@ android {
     buildFeatures {
         compose = true
         resValues = true
+        buildConfig = true
     }
 
     signingConfigs {
@@ -149,55 +151,23 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
     testImplementation(libs.kotlinxCoroutinesTest)
+    testImplementation(libs.koin.test)
 }
 
-abstract class AssembleControlScript : DefaultTask() {
-    @get:InputDirectory
-    abstract val srcDir: DirectoryProperty
-
-    @get:OutputDirectory
-    abstract val outDir: DirectoryProperty
-
-    @TaskAction
-    fun assemble() {
-        val out = outDir.get().file("free-turn-control.sh").asFile
-        out.parentFile.mkdirs()
-        val parts = srcDir.get().asFile.listFiles { f -> f.isFile && f.extension == "sh" }
-            ?.sortedBy { it.name } ?: emptyList()
-        require(parts.isNotEmpty()) { "no .sh modules in ${srcDir.get().asFile}" }
-        out.writeText(parts.joinToString("\n") { it.readText().trimEnd('\n') } + "\n")
-    }
-}
-
-val assembleControlScript = tasks.register<AssembleControlScript>("assembleControlScript") {
-    description = "Склеивает server-control/src/*.sh в free-turn-control.sh"
-    group = "build"
-    srcDir.set(rootProject.layout.projectDirectory.dir("server-control/src"))
-}
-
-androidComponents {
-    onVariants { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(
-            assembleControlScript,
-            AssembleControlScript::outDir
-        )
-    }
-}
-
-/**
- * Тянет `freeturn.aar` (ядро + gomobile-биндинг) из релизов free-turn-proxy
- * в app/libs. Версия `local` - брать уже лежащий файл и в сеть не ходить.
- */
+/** Loads a matching native archive and server RPC installer. */
 abstract class FetchFreeturnAar : DefaultTask() {
     @get:Input
     abstract val repo: Property<String>
 
-    /** "latest", "local" или конкретный тег/версия ("2.1.0", "v2.1.0"). */
+    /** Конкретный тег релиза или локальный AAR. */
     @get:Input
     abstract val version: Property<String>
 
     @get:Input
     @get:Optional
+    abstract val checksum: Property<String>
+
+    @get:Internal
     abstract val token: Property<String>
 
     /** Вне build/ - переживает clean, общий на все проекты. */
@@ -207,67 +177,61 @@ abstract class FetchFreeturnAar : DefaultTask() {
     @get:OutputFile
     abstract val aarFile: RegularFileProperty
 
+    @get:OutputFile
+    abstract val scriptFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val installerAssets: DirectoryProperty
+
     @TaskAction
     fun fetch() {
         val aar = aarFile.get().asFile
-        val stamp = File(aar.parentFile, ".aar-version")
-        val installed = if (stamp.isFile) stamp.readText().trim() else null
-
-        if (version.get().trim().equals("local", ignoreCase = true)) {
-            if (!aar.isFile) throw GradleException("FreeTurn aar: freeturnAar=local, но ${aar.path} нет")
-            didWork = false
-            return
-        }
-
-        val tag = try {
-            resolveTag()
-        } catch (e: Exception) {
-            // Оффлайн со скачанным ядром - не повод ронять сборку
-            if (aar.isFile && installed != null) {
-                logger.warn("FreeTurn aar: не удалось узнать версию (${e.message}), оставляю $installed")
-                return
+        val script = scriptFile.get().asFile
+        val requested = version.get().trim()
+        if (requested.equals("local", ignoreCase = true)) {
+            val sums = File(aar.parentFile, "checksums.txt")
+            verify(aar, checksum.orNull ?: readChecksum(sums, aar.name))
+            verify(script, readChecksum(sums, script.name))
+        } else {
+            require(requested.matches(Regex("v?[0-9][0-9A-Za-z._-]*"))) {
+                "Use a specific FreeTurn release tag or local"
             }
-            throw GradleException("FreeTurn aar: не удалось определить версию из ${repo.get()}: ${e.message}", e)
+            val tag = if (requested.startsWith("v")) requested else "v$requested"
+            val repository = repo.get()
+            require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
+            val base = "https://github.com/$repository/releases/download/$tag"
+            val cache = File(cacheDir.get().asFile, "$repository/$tag").apply { mkdirs() }
+            val sums = cachedFile(File(cache, "checksums.txt"), "$base/checksums.txt")
+            fetchVerified(aar, cache, base, checksum.orNull ?: readChecksum(sums, aar.name))
+            fetchVerified(script, cache, base, readChecksum(sums, script.name))
+            logger.lifecycle("FreeTurn artifacts $repository@$tag verified")
         }
-
-        if (tag == installed && aar.isFile) {
-            didWork = false
-            return
-        }
-
-        val base = "https://github.com/${repo.get()}/releases/download/$tag"
-        val cache = File(cacheDir.get().asFile, tag).apply { mkdirs() }
-        val sums = cachedFile(File(cache, "checksums.txt"), "$base/checksums.txt")
-            .readLines()
-            .mapNotNull { line ->
-                val p = line.trim().split(Regex("\\s+"))
-                if (p.size == 2) p[1].removePrefix("*") to p[0] else null
-            }.toMap()
-
-        val src = cachedFile(File(cache, ASSET), "$base/$ASSET")
-        val expected = sums[ASSET]
-            ?: throw GradleException("FreeTurn aar: $ASSET нет в checksums.txt релиза $tag")
-        val actual = sha256(src)
-        if (!actual.equals(expected, ignoreCase = true)) {
-            src.delete()
-            throw GradleException("FreeTurn aar: sha256 не сошёлся ($actual != $expected)")
-        }
-        aar.parentFile.mkdirs()
-        src.copyTo(aar, overwrite = true)
-
-        stamp.writeText(tag)
-        logger.lifecycle("FreeTurn aar: $tag -> ${aar.path}")
+        script.copyTo(installerAssets.file(script.name).get().asFile, overwrite = true)
     }
 
-    private fun resolveTag(): String {
-        val v = version.get().trim()
-        if (!v.equals("latest", ignoreCase = true)) return if (v.startsWith("v")) v else "v$v"
-        val json = String(
-            httpGet("https://api.github.com/repos/${repo.get()}/releases/latest", "application/vnd.github+json"),
-            Charsets.UTF_8
-        )
-        return Regex("\"tag_name\"\\s*:\\s*\"([^\"]+)\"").find(json)?.groupValues?.get(1)
-            ?: throw GradleException("нет tag_name в ответе GitHub API")
+    private fun fetchVerified(file: File, cache: File, base: String, expected: String) {
+        if (file.isFile && sha256(file).equals(expected, ignoreCase = true)) return
+        val cached = File(cache, file.name)
+        if (cached.isFile && !sha256(cached).equals(expected, ignoreCase = true)) cached.delete()
+        val src = cachedFile(cached, "$base/${file.name}")
+        verify(src, expected)
+        src.copyTo(file, overwrite = true)
+    }
+
+    private fun readChecksum(file: File, asset: String): String {
+        if (!file.isFile) throw GradleException("FreeTurn checksum file missing: ${file.path}")
+        return file.useLines { lines ->
+            lines.map { it.trim().split(Regex("\\s+")) }
+                .firstOrNull { it.size == 2 && it[1].removePrefix("*") == asset }
+                ?.first()
+        } ?: throw GradleException("FreeTurn checksum missing for $asset")
+    }
+
+    private fun verify(file: File, expected: String) {
+        if (!file.isFile) throw GradleException("FreeTurn artifact missing: ${file.path}")
+        if (!expected.matches(Regex("[0-9a-fA-F]{64}")) || !sha256(file).equals(expected, ignoreCase = true)) {
+            throw GradleException("FreeTurn SHA-256 mismatch: ${file.path}")
+        }
     }
 
     private fun cachedFile(dest: File, url: String): File {
@@ -289,7 +253,7 @@ abstract class FetchFreeturnAar : DefaultTask() {
                 setRequestProperty("User-Agent", "freeturn-android-build")
                 // Токен только на github.com - на редиректе в CDN он ломает подписанный URL
                 val t = token.orNull
-                if (!t.isNullOrBlank() && current.host.endsWith("github.com")) {
+                if (!t.isNullOrBlank() && current.host == "github.com") {
                     setRequestProperty("Authorization", "Bearer $t")
                 }
             }
@@ -299,9 +263,10 @@ abstract class FetchFreeturnAar : DefaultTask() {
                     301, 302, 303, 307, 308 -> {
                         val loc = conn.getHeaderField("Location")
                             ?: throw GradleException("редирект без Location на $current")
-                        current = URI(current.toURI().resolve(loc).toString()).toURL()
+                        current = current.toURI().resolve(loc).toURL()
+                        if (current.protocol != "https") throw GradleException("FreeTurn AAR redirect must use HTTPS")
                     }
-                    else -> throw GradleException("HTTP $code на $current")
+                    else -> throw GradleException("FreeTurn AAR HTTP $code from ${current.host}")
                 }
             } finally {
                 conn.disconnect()
@@ -323,9 +288,6 @@ abstract class FetchFreeturnAar : DefaultTask() {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private companion object {
-        const val ASSET = "freeturn.aar"
-    }
 }
 
 val fetchFreeturnAar = tasks.register<FetchFreeturnAar>("fetchFreeturnAar") {
@@ -335,15 +297,24 @@ val fetchFreeturnAar = tasks.register<FetchFreeturnAar>("fetchFreeturnAar") {
     version.set(
         providers.gradleProperty("freeturnAar")
             .orElse(providers.environmentVariable("FREETURN_AAR_VERSION"))
-            .orElse("latest")
+            .orElse("v5.1.0-p1")
     )
+    checksum.set(providers.gradleProperty("freeturnAarSha256").orElse(providers.environmentVariable("FREETURN_AAR_SHA256")))
     token.set(providers.environmentVariable("GITHUB_TOKEN"))
     cacheDir.set(layout.dir(provider { File(gradle.gradleUserHomeDir, "caches/freeturn-core") }))
     aarFile.set(layout.projectDirectory.file("libs/freeturn.aar"))
-    // Версия резолвится в рантайме - актуальность решает stamp-файл внутри таски
+    scriptFile.set(layout.projectDirectory.file("libs/install.sh"))
+    installerAssets.set(layout.buildDirectory.dir("generated/freeturn-installer"))
+    // Verify a local or cached artifact on every build.
     outputs.upToDateWhen { false }
 }
 
 // AAR нужен на компиляции, а не на упаковке - качаем в любой сборке.
 // matching, а не named - таски вариантов AGP создаёт позже конфигурации скрипта.
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(fetchFreeturnAar) }
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(fetchFreeturnAar, FetchFreeturnAar::installerAssets)
+    }
+}

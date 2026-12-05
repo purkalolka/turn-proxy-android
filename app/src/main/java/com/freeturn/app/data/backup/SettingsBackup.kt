@@ -1,5 +1,6 @@
 package com.freeturn.app.data.backup
 
+import com.freeturn.app.data.config.ThemeMode
 import com.freeturn.app.data.config.ClientId
 import com.freeturn.app.data.server.Server
 import com.freeturn.app.data.server.ServerJson
@@ -18,9 +19,15 @@ data class BackupData(
     val privacyMode: Boolean,
     val seasonalDecor: Boolean,
     val restartServerOnSwitch: Boolean,
+    val autoConnect: Boolean,
     val hotspotProxy: Boolean,
     val suppressUpdatePrompt: Boolean,
-    val suppressTgPrompt: Boolean
+    val suppressTgPrompt: Boolean,
+    val splitSharedMode: String? = null,
+    val splitSharedApps: String = "",
+    val themeMode: String = ThemeMode.SYSTEM,
+    val amoled: Boolean = false,
+    val notificationSpeed: Boolean = false
 )
 
 /** Сериализация [BackupData] в JSON (серверы - через тот же [ServerJson], что и в DataStore). */
@@ -37,9 +44,17 @@ object SettingsBackup {
         put("privacyMode", data.privacyMode)
         put("seasonalDecor", data.seasonalDecor)
         put("restartServerOnSwitch", data.restartServerOnSwitch)
+        put("autoConnect", data.autoConnect)
         put("hotspotProxy", data.hotspotProxy)
         put("suppressUpdatePrompt", data.suppressUpdatePrompt)
         put("suppressTgPrompt", data.suppressTgPrompt)
+        data.splitSharedMode?.let {
+            put("splitSharedMode", it)
+            put("splitSharedApps", data.splitSharedApps)
+        }
+        put("themeMode", data.themeMode)
+        put("amoled", data.amoled)
+        put("notificationSpeed", data.notificationSpeed)
     }.toString()
 
     fun decode(json: String): BackupData {
@@ -48,13 +63,16 @@ object SettingsBackup {
         } catch (_: Exception) {
             throw BackupCrypto.FormatException("bad payload")
         }
-        val serversJson = o.optJSONArray("servers")?.toString() ?: "[]"
+        // Restore сначала чистит профиль: битый список дал бы "восстановлено 0" на пустом месте.
+        val servers = o.optJSONArray("servers")
+            ?.let { ServerJson.decodeListOrNull(it.toString()) }
+            ?: throw BackupCrypto.FormatException("bad servers")
         // Битый/отсутствующий cid валим здесь, до затирания профиля: применить такой бэкап -
         // значит подменить личность на чужую и получить обрыв на allowlist.
         val cid = o.optString("ownClientId")
         if (!ClientId.isValid(cid)) throw BackupCrypto.FormatException("bad client id")
         return BackupData(
-            servers = ServerJson.decodeList(serversJson),
+            servers = servers,
             activeId = o.optString("activeId").takeIf { it.isNotBlank() },
             ownClientId = cid,
             dynamicTheme = o.optBoolean("dynamicTheme", true),
@@ -62,9 +80,15 @@ object SettingsBackup {
             privacyMode = o.optBoolean("privacyMode", false),
             seasonalDecor = o.optBoolean("seasonalDecor", true),
             restartServerOnSwitch = o.optBoolean("restartServerOnSwitch", false),
+            autoConnect = o.optBoolean("autoConnect", false),
             hotspotProxy = o.optBoolean("hotspotProxy", false),
             suppressUpdatePrompt = o.optBoolean("suppressUpdatePrompt", false),
-            suppressTgPrompt = o.optBoolean("suppressTgPrompt", false)
+            suppressTgPrompt = o.optBoolean("suppressTgPrompt", false),
+            splitSharedMode = o.optString("splitSharedMode").takeIf { it.isNotBlank() },
+            splitSharedApps = o.optString("splitSharedApps"),
+            themeMode = ThemeMode.normalize(o.optString("themeMode")),
+            amoled = o.optBoolean("amoled", false),
+            notificationSpeed = o.optBoolean("notificationSpeed", false)
         )
     }
 }

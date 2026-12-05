@@ -7,7 +7,7 @@ import com.freeturn.app.data.server.Server
 
 /**
  * Собирает freeturn://-ссылку для пользователя.
- * vkLink передаётся вызывающим только по явному согласию владельца,
+ * callLink передаётся вызывающим только по явному согласию владельца,
  * иначе получатель вводит свой.
  */
 object ShareLinkBuilder {
@@ -18,25 +18,28 @@ object ShareLinkBuilder {
         userName: String,
         wgConf: String?,
         clientId: String = "",
-        vkLink: String = ""
+        callLink: String = ""
     ): String {
         val obfProfile = if (info.hasRunArgs) info.obfProfile else server.opts.obfProfile
         val obfKey = if (info.hasRunArgs) info.obfKey else server.opts.obfKey
         val tcpMode = if (info.hasRunArgs) info.mode == ProxyMode.TCP else server.opts.tcpMode
         return FreeturnLink(
-            provider = server.client.provider,
+            provider = if (server.client.usesWorkspace) "workspace" else server.client.provider,
             peer = server.client.serverAddress,
+            dtlsFingerprint = server.client.dtlsFingerprint,
             transport = if (server.client.useUdp) "udp" else "",
             mode = if (tcpMode) ProxyMode.TCP else "",
+            bond = tcpMode && server.client.bond && wgConf.isNullOrBlank(),
             // Профиль ARQ сервер не репортит: отдаём тот, что владелец ему и выставил.
             kcp = server.opts.kcp.takeIf { tcpMode && it != KcpProfile.DEFAULT },
             obfProfile = if (ObfProfile.isValidKey(obfKey)) obfProfile else "",
             obfKey = if (ObfProfile.isValidKey(obfKey)) obfKey else "",
+            obfTimingMs = server.opts.obfTimingMs,
             n = server.client.threads,
             streamsPerCred = server.client.streamsPerCred,
             clientId = clientId.trim(),
             name = userName.trim(),
-            vkLink = vkLink.trim(),
+            callLink = callLink.trim(),
             wgConf = wgConf?.let(::normalizeConf).orEmpty()
         ).encode()
     }

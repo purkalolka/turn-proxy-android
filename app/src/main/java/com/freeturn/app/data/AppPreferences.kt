@@ -1,10 +1,15 @@
 package com.freeturn.app.data
 
+import com.freeturn.app.data.config.ThemeMode
+import com.freeturn.app.data.config.Socks5Config
+
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.freeturn.app.BuildConfig
+import com.freeturn.app.R
 import com.freeturn.app.data.backup.BackupData
 import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.ClientId
@@ -18,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -38,6 +44,9 @@ class AppPreferences(context: Context) {
     private val context = context.applicationContext
 
     companion object {
+        // 5.0.0 по схеме versionCode (M*10000+m*100+p).
+        private const val V5_VERSION_CODE = 50000
+        private val V5_SETUP_NOTICE_PENDING = booleanPreferencesKey("v5_setup_notice_pending")
         val DYNAMIC_THEME = booleanPreferencesKey("dynamic_theme")
         val NERD_MODE = booleanPreferencesKey("nerd_mode")
         val PRIVACY_MODE = booleanPreferencesKey("privacy_mode")
@@ -48,11 +57,21 @@ class AppPreferences(context: Context) {
         val BATTERY_PROMPT_SHOWN = booleanPreferencesKey("battery_prompt_shown")
         val RESTART_SERVER_ON_SWITCH = booleanPreferencesKey("restart_server_on_switch")
         val HOTSPOT_PROXY = booleanPreferencesKey("hotspot_proxy")
+        val HOTSPOT_PORT =
+            androidx.datastore.preferences.core.intPreferencesKey("hotspot_port")
+        val HOTSPOT_USER = stringPreferencesKey("hotspot_user")
+        val HOTSPOT_PASS = stringPreferencesKey("hotspot_pass")
+        val HOTSPOT_UDP = booleanPreferencesKey("hotspot_udp")
+        val SPLIT_SHARED_MODE = stringPreferencesKey("split_shared_mode")
+        val SPLIT_SHARED_APPS = stringPreferencesKey("split_shared_apps")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val AMOLED = booleanPreferencesKey("amoled")
         val SERVERS_JSON = stringPreferencesKey("servers_json")
         val ACTIVE_SERVER_ID = stringPreferencesKey("active_server_id")
         val OWN_CLIENT_ID = stringPreferencesKey("own_client_id")
         val PROXY_DESIRED = booleanPreferencesKey("proxy_desired")
         val AUTO_CONNECT = booleanPreferencesKey("auto_connect")
+        val NOTIFICATION_SPEED = booleanPreferencesKey("notification_speed")
         val CLEAN_EXIT = booleanPreferencesKey("clean_exit")
         val REPORTED_PROCESS_EXITS = stringSetPreferencesKey("reported_process_exits")
         val VK_ACCOUNT_NAME = stringPreferencesKey("vk_account_name")
@@ -69,30 +88,95 @@ class AppPreferences(context: Context) {
     private val desiredScope =
         CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
 
+    // Снимаем старую метку до записи состояния новой сессии, ровно один раз за процесс.
+    private val previousUncleanExit = desiredScope.async {
+        var unclean = false
+        context.dataStore.edit { prefs ->
+            unclean = prefs[CLEAN_EXIT] == false
+            prefs[CLEAN_EXIT] = true
+        }
+        unclean
+    }
+
+    suspend fun v5SetupNoticePending(): Boolean {
+        if (BuildConfig.VERSION_CODE < V5_VERSION_CODE) return false
+        var pending = false
+        context.dataStore.edit { prefs ->
+            pending = prefs[V5_SETUP_NOTICE_PENDING]
+                ?: ServerJson.decodeList(prefs[SERVERS_JSON]).isNotEmpty()
+            prefs[V5_SETUP_NOTICE_PENDING] = pending
+        }
+        return pending
+    }
+
+    suspend fun acknowledgeV5SetupNotice() {
+        context.dataStore.edit { it[V5_SETUP_NOTICE_PENDING] = false }
+    }
+
+    private fun MutablePreferences.clearProfile() {
+        val noticePending = this[V5_SETUP_NOTICE_PENDING]
+        clear()
+        // Сброс профиля и импорт бэкапа не повторяют уведомление об обновлении.
+        noticePending?.let { this[V5_SETUP_NOTICE_PENDING] = it }
+    }
+
+    suspend fun previousSessionUnclean(): Boolean = previousUncleanExit.await()
+
+    suspend fun reportedProcessExits(): Set<String> =
+        context.dataStore.data.first()[REPORTED_PROCESS_EXITS].orEmpty()
+
+    suspend fun setReportedProcessExits(ids: Set<String>) {
+        context.dataStore.edit { it[REPORTED_PROCESS_EXITS] = ids }
+    }
+
     private fun <T> prefFlow(transform: (Preferences) -> T): Flow<T> =
         context.dataStore.data
             .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
             .map(transform)
 
-    val serversSnapshot: Flow<ServersSnapshot> = prefFlow { prefs ->
-        ServersSnapshot(
-            list = ServerJson.decodeList(prefs[SERVERS_JSON]),
-            activeId = prefs[ACTIVE_SERVER_ID]?.takeIf { it.isNotBlank() },
-            loaded = true
-        )
-    }
+    val serversSnapshot: Flow<ServersSnapshot> =
+        prefFlow { prefs -> prefs[SERVERS_JSON] to prefs[ACTIVE_SERVER_ID] }
+            .distinctUntilChanged()
+            .map { (json, activeId) ->
+                ServersSnapshot(
+                    list = ServerJson.decodeList(json),
+                    activeId = activeId?.takeIf { it.isNotBlank() },
+                    loaded = true
+                )
+            }
 
     // Производные от serversSnapshot: их читает рантайм (ProxyService, оркестратор,
     // SSH). Без активного сервера отдают дефолты - запускать в этом случае нечего.
 
-    private val activeServerFlow: Flow<Server?> =
+    /** Весь активный профиль одним снимком - для решений, которым нужны его разные части. */
+    val activeServerFlow: Flow<Server?> =
         serversSnapshot.map { it.active }.distinctUntilChanged()
 
     val sshConfigFlow: Flow<SshConfig> =
         activeServerFlow.map { it?.ssh ?: SshConfig() }.distinctUntilChanged()
 
+    /** Общие правила раздельного туннелирования; null - ещё не созданы. */
+    val splitSharedFlow: Flow<SplitRules?> = prefFlow { p ->
+        p[SPLIT_SHARED_MODE]?.let { SplitRules(it, p[SPLIT_SHARED_APPS].orEmpty()) }
+    }
+
+    /** Конфиг активного сервера; правила туннелирования общие, если включена галочка. */
     val clientConfigFlow: Flow<ClientConfig> =
-        activeServerFlow.map { it?.client ?: ClientConfig() }.distinctUntilChanged()
+        prefFlow { p -> p.activeSplitClient() }.distinctUntilChanged()
+
+    private fun ClientConfig.withShared(shared: SplitRules?): ClientConfig =
+        if (splitTunnelShared && shared != null) {
+            copy(splitTunnelMode = shared.mode, splitTunnelApps = shared.apps)
+        } else this
+
+    /** Конфиг переданного сервера с применёнными общими правилами (для запуска туннеля). */
+    suspend fun effectiveClient(server: Server?): ClientConfig =
+        (server?.client ?: ClientConfig()).withShared(splitSharedFlow.first())
+
+    /** Сколько профилей используют общие правила и сколько профилей всего. */
+    val splitSharedUsageFlow: Flow<Pair<Int, Int>> = serversSnapshot.map { snap ->
+        snap.list.count { it.client.splitTunnelShared } to snap.list.size
+    }.distinctUntilChanged()
 
     val proxyListenFlow: Flow<String> =
         activeServerFlow.map { it?.proxyListen ?: "0.0.0.0:56000" }.distinctUntilChanged()
@@ -104,6 +188,12 @@ class AppPreferences(context: Context) {
         activeServerFlow.map { it?.opts ?: ServerOpts() }.distinctUntilChanged()
 
     val dynamicThemeFlow: Flow<Boolean> = prefFlow { prefs -> prefs[DYNAMIC_THEME] ?: true }
+
+    val themeModeFlow: Flow<String> =
+        prefFlow { p -> ThemeMode.normalize(p[THEME_MODE]) }
+
+    val amoledFlow: Flow<Boolean> =
+        prefFlow { p -> p[AMOLED] ?: false }
 
     val nerdModeFlow: Flow<Boolean> = prefFlow { prefs -> prefs[NERD_MODE] ?: true }
 
@@ -119,6 +209,18 @@ class AppPreferences(context: Context) {
     // Раздача туннеля по SOCKS5 наружу. Работает только в WG-режиме: без tun сокеты
     // сервера уходят напрямую, и клиенты хотспота получили бы канал мимо туннеля.
     val hotspotProxyEnabledFlow: Flow<Boolean> = prefFlow { prefs -> prefs[HOTSPOT_PROXY] ?: false }
+
+    val hotspotPortFlow: Flow<Int> = prefFlow { prefs -> prefs[HOTSPOT_PORT] ?: 1080 }
+    val hotspotUserFlow: Flow<String> = prefFlow { prefs -> prefs[HOTSPOT_USER] ?: "" }
+    val hotspotPassFlow: Flow<String> = prefFlow { prefs -> prefs[HOTSPOT_PASS] ?: "" }
+    val hotspotUdpFlow: Flow<Boolean> = prefFlow { prefs -> prefs[HOTSPOT_UDP] ?: false }
+
+    suspend fun hotspotConfig(): Socks5Config = Socks5Config(
+        port = hotspotPortFlow.first(),
+        user = hotspotUserFlow.first(),
+        pass = hotspotPassFlow.first(),
+        udp = hotspotUdpFlow.first(),
+    )
 
     val tgSubscribeShownFlow: Flow<Boolean> = prefFlow { prefs -> prefs[TG_SUBSCRIBE_SHOWN] ?: false }
 
@@ -138,6 +240,10 @@ class AppPreferences(context: Context) {
     // переживает и смерть процесса, и перезагрузку, поэтому без явного согласия открытие
     // приложения поднимало VPN, которого пользователь не просил (и отбирало tun у чужого).
     val autoConnectFlow: Flow<Boolean> = prefFlow { prefs -> prefs[AUTO_CONNECT] ?: false }
+
+    // Показ скорости и трафика в постоянном уведомлении. По умолчанию выключен:
+    // без него сервис не опрашивает счётчики и не перерисовывает нотификацию каждые 2 с.
+    val notificationSpeedFlow: Flow<Boolean> = prefFlow { prefs -> prefs[NOTIFICATION_SPEED] ?: false }
 
     val vkAccountProfileFlow: Flow<VkAccountProfile> = prefFlow { prefs ->
         VkAccountProfile(
@@ -177,24 +283,26 @@ class AppPreferences(context: Context) {
         }
     }
 
-    // false на старте сессии, true при штатной остановке: если процесс убит системой,
-    // до записи true дело не доходит, и следующий запуск это увидит.
-    val cleanExitFlow: Flow<Boolean> = prefFlow { prefs -> prefs[CLEAN_EXIT] ?: true }
-
     /** Не suspend по той же причине, что и [setProxyDesired]. */
     fun setCleanExit(clean: Boolean) {
         desiredScope.launch {
+            previousUncleanExit.await()
             context.dataStore.edit { prefs -> prefs[CLEAN_EXIT] = clean }
         }
     }
 
     // Каждая операция - одна транзакция dataStore.edit: атомарный read-modify-write,
     // параллельные записи не теряются и не оставляют активный id без сервера.
+    // Неразборчивый список не перезаписываем вовсе - иначе правка любого поля стирала
+    // все серверы разом; остаётся шанс вытащить их руками или откатить бэкапом.
+
+    private fun Preferences.serversForWrite(): List<Server>? =
+        ServerJson.decodeListOrNull(this[SERVERS_JSON])
 
     suspend fun updateServer(id: String, transform: (Server) -> Server): Boolean {
         var changed = false
         context.dataStore.edit { prefs ->
-            val list = ServerJson.decodeList(prefs[SERVERS_JSON])
+            val list = prefs.serversForWrite() ?: return@edit
             val updated = list.map { if (it.id == id) transform(it) else it }
             changed = updated != list
             if (changed) prefs[SERVERS_JSON] = ServerJson.encodeList(updated)
@@ -206,7 +314,7 @@ class AppPreferences(context: Context) {
         var changed = false
         context.dataStore.edit { prefs ->
             val activeId = prefs[ACTIVE_SERVER_ID]?.takeIf { it.isNotBlank() } ?: return@edit
-            val list = ServerJson.decodeList(prefs[SERVERS_JSON])
+            val list = prefs.serversForWrite() ?: return@edit
             val updated = list.map { if (it.id == activeId) transform(it) else it }
             changed = updated != list
             if (changed) prefs[SERVERS_JSON] = ServerJson.encodeList(updated)
@@ -214,21 +322,23 @@ class AppPreferences(context: Context) {
         return changed
     }
 
-    suspend fun addServer(server: Server, activate: Boolean = false): String {
+    suspend fun addServer(server: Server, activate: Boolean = false): String? {
+        var added: String? = null
         context.dataStore.edit { prefs ->
-            val list = ServerJson.decodeList(prefs[SERVERS_JSON])
-            val base = server.name.trim().ifBlank { Server.FALLBACK_NAME }
+            val list = prefs.serversForWrite() ?: return@edit
+            val base = server.name.trim().ifBlank { context.getString(R.string.server_unnamed) }
             val named = server.copy(name = uniqueServerName(base, list))
             prefs[SERVERS_JSON] = ServerJson.encodeList(list + named)
             if (activate || list.isEmpty()) prefs[ACTIVE_SERVER_ID] = named.id
+            added = named.id
         }
-        return server.id
+        return added
     }
 
     suspend fun cloneServer(id: String): String? {
         var newId: String? = null
         context.dataStore.edit { prefs ->
-            val list = ServerJson.decodeList(prefs[SERVERS_JSON])
+            val list = prefs.serversForWrite() ?: return@edit
             val source = list.firstOrNull { it.id == id } ?: return@edit
             val copy = source.copy(
                 id = UUID.randomUUID().toString(),
@@ -242,7 +352,7 @@ class AppPreferences(context: Context) {
 
     suspend fun renameServer(id: String, name: String) {
         context.dataStore.edit { prefs ->
-            val list = ServerJson.decodeList(prefs[SERVERS_JSON])
+            val list = prefs.serversForWrite() ?: return@edit
             val target = list.firstOrNull { it.id == id } ?: return@edit
             val unique = uniqueServerName(name.trim().ifBlank { target.name }, list, excludingId = id)
             if (unique == target.name) return@edit
@@ -253,7 +363,7 @@ class AppPreferences(context: Context) {
 
     suspend fun deleteServer(id: String) {
         context.dataStore.edit { prefs ->
-            val list = ServerJson.decodeList(prefs[SERVERS_JSON])
+            val list = prefs.serversForWrite() ?: return@edit
             val remaining = list.filterNot { it.id == id }
             if (remaining.size == list.size) return@edit
             prefs[SERVERS_JSON] = ServerJson.encodeList(remaining)
@@ -295,6 +405,16 @@ class AppPreferences(context: Context) {
         updateActiveServer { it.copy(ssh = it.ssh.copy(rootMode = mode)) }
     }
 
+    suspend fun setThemeMode(mode: String) {
+        context.dataStore.edit {
+            it[THEME_MODE] = ThemeMode.normalize(mode)
+        }
+    }
+
+    suspend fun setAmoled(enabled: Boolean) {
+        context.dataStore.edit { it[AMOLED] = enabled }
+    }
+
     suspend fun setDynamicTheme(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[DYNAMIC_THEME] = enabled }
     }
@@ -319,8 +439,37 @@ class AppPreferences(context: Context) {
         context.dataStore.edit { it[AUTO_CONNECT] = enabled }
     }
 
+    suspend fun setNotificationSpeed(enabled: Boolean) {
+        context.dataStore.edit { it[NOTIFICATION_SPEED] = enabled }
+    }
+
     suspend fun setHotspotProxyEnabled(enabled: Boolean) {
         context.dataStore.edit { it[HOTSPOT_PROXY] = enabled }
+    }
+
+    suspend fun setHotspotPort(port: Int) {
+        context.dataStore.edit { it[HOTSPOT_PORT] = port }
+    }
+
+    suspend fun setHotspotAuth(user: String, pass: String) {
+        context.dataStore.edit {
+            it[HOTSPOT_USER] = user
+            it[HOTSPOT_PASS] = pass
+        }
+    }
+
+    suspend fun setHotspotUdp(enabled: Boolean) {
+        context.dataStore.edit { it[HOTSPOT_UDP] = enabled }
+    }
+
+    /** Правка правил: в общий набор, если у активного сервера включена галочка, иначе в его свои. */
+    suspend fun setSplitTunnelRule(mode: String? = null, apps: String? = null) {
+        context.dataStore.edit { it.updateSplitTunnelRule(mode, apps) }
+    }
+
+    /** Общий набор и флаг профиля меняются одним атомарным снимком. */
+    suspend fun setSplitShared(enabled: Boolean) {
+        context.dataStore.edit { it.updateSplitShared(enabled) }
     }
 
     suspend fun setTgSubscribeShown() {
@@ -352,7 +501,7 @@ class AppPreferences(context: Context) {
     }
 
     suspend fun resetAll() {
-        context.dataStore.edit { it.clear() }
+        context.dataStore.edit { it.clearProfile() }
     }
 
     suspend fun exportData(): BackupData {
@@ -366,9 +515,15 @@ class AppPreferences(context: Context) {
             privacyMode = privacyModeFlow.first(),
             seasonalDecor = seasonalDecorFlow.first(),
             restartServerOnSwitch = restartServerOnSwitchFlow.first(),
+            autoConnect = autoConnectFlow.first(),
+            notificationSpeed = notificationSpeedFlow.first(),
             hotspotProxy = hotspotProxyEnabledFlow.first(),
             suppressUpdatePrompt = suppressUpdatePromptFlow.first(),
-            suppressTgPrompt = suppressTgPromptFlow.first()
+            suppressTgPrompt = suppressTgPromptFlow.first(),
+            splitSharedMode = splitSharedFlow.first()?.mode,
+            splitSharedApps = splitSharedFlow.first()?.apps.orEmpty(),
+            themeMode = themeModeFlow.first(),
+            amoled = amoledFlow.first()
         )
     }
 
@@ -383,7 +538,7 @@ class AppPreferences(context: Context) {
      */
     suspend fun restoreBackup(data: BackupData): Int {
         context.dataStore.edit { prefs ->
-            prefs.clear()
+            prefs.clearProfile()
             prefs[SERVERS_JSON] = ServerJson.encodeList(data.servers)
             val active = data.activeId?.takeIf { id -> data.servers.any { it.id == id } }
                 ?: data.servers.firstOrNull()?.id
@@ -394,10 +549,21 @@ class AppPreferences(context: Context) {
             prefs[PRIVACY_MODE] = data.privacyMode
             prefs[SEASONAL_DECOR] = data.seasonalDecor
             prefs[RESTART_SERVER_ON_SWITCH] = data.restartServerOnSwitch
+            prefs[AUTO_CONNECT] = data.autoConnect
+            prefs[NOTIFICATION_SPEED] = data.notificationSpeed
             prefs[HOTSPOT_PROXY] = data.hotspotProxy
             prefs[SUPPRESS_UPDATE_PROMPT] = data.suppressUpdatePrompt
             prefs[SUPPRESS_TG_PROMPT] = data.suppressTgPrompt
+            prefs[THEME_MODE] = ThemeMode.normalize(data.themeMode)
+            prefs[AMOLED] = data.amoled
+            data.splitSharedMode?.let {
+                prefs[SPLIT_SHARED_MODE] = it
+                prefs[SPLIT_SHARED_APPS] = data.splitSharedApps
+            }
         }
         return data.servers.size
     }
 }
+
+/** Общие правила раздельного туннелирования. */
+data class SplitRules(val mode: String, val apps: String)

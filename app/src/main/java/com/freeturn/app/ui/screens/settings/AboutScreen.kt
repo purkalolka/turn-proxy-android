@@ -40,7 +40,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.freeturn.app.R
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.ui.components.SectionLabel
 import com.freeturn.app.ui.components.SettingsBackButton
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
@@ -117,7 +117,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             title = stringResource(R.string.tg_channel),
                             trailingRes = R.drawable.open_in_new_24px,
                             trailingTint = MaterialTheme.colorScheme.primary,
-                            onClick = { open("https://t.me/+53nh4UNiSv5lNTgy") }
+                            onClick = { open("https://t.me/+qyxSKAvDKV1mZTYy") }
                         )
                     }
                 }
@@ -142,19 +142,19 @@ private fun AboutHero(appVersion: String) {
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 Icon(
-                    painterResource(R.drawable.logo_diamond_24px),
+                    painterResource(R.drawable.ic_freeturn),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(52.dp)
                 )
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(Spacing.lg))
         Text(
             stringResource(R.string.turn_proxy_title),
             style = MaterialTheme.typography.headlineSmall
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(Spacing.sm))
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.secondaryContainer
@@ -166,7 +166,7 @@ private fun AboutHero(appVersion: String) {
                 modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
             )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(Spacing.lg))
         Text(
             stringResource(R.string.about_description),
             style = MaterialTheme.typography.bodyMedium,

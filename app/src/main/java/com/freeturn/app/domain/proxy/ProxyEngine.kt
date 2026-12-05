@@ -1,21 +1,18 @@
 package com.freeturn.app.domain.proxy
 
+import java.io.File
 import com.freeturn.core.mobile.EventSink
 import com.freeturn.core.mobile.Mobile
 import com.freeturn.core.mobile.Protector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /** Защита сокетов ядра от заворачивания в свой же VpnService. Реализация - в `service`. */
 fun interface SocketProtector {
@@ -49,10 +46,14 @@ data class TunnelSetup(
  * Вызовы ядра сериализованы [lock] и неотменяемы: `Mobile.stop` ждёт фактической
  * остановки, `Mobile.start` синхронно валидирует конфиг и поднимает устройство.
  *
- * [stateDir] - каталог, где ядро держит состояние между запусками (`vk_session.json`).
+ * [stateDir] - закрытый каталог без резервного копирования.
  * Свои дефолты ядра из app-uid не пишутся.
  */
-class ProxyEngine(private val stateDir: String) {
+class ProxyEngine(
+    private val stateDir: String,
+    private val store: ProxyStore,
+    private val log: ProxyLog,
+) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val lock = Mutex()
@@ -61,16 +62,10 @@ class ProxyEngine(private val stateDir: String) {
     private var stateDirApplied = false
 
     // JNI держит ссылки только со стороны Go - без своих полей GC заберёт объекты.
-    private val sink = CoreEventSink()
+    private var sink: CoreEventSink? = null
+    private val vault = VkSessionVault(File(stateDir))
+    private var vkUserAgent = ""
     private var protector: Protector? = null
-
-    // getAndSet, а не volatile-поле: снимают поллер и stop (до лока), и startPolling
-    // (под локом) - при простом чтении-записи ссылка на живой цикл терялась бы.
-    private val poller = AtomicReference<Job?>(null)
-
-    // Метрики нужны только открытому экрану: в фоне их никто не читает (нотификация
-    // скорости не показывает), а опрос будил бы процесс каждые 2 c всю сессию.
-    @Volatile private var metricsWanted = false
 
     // Заявки: последняя выданная и последняя отменённая.
     private val issued = AtomicLong(0)
@@ -81,10 +76,17 @@ class ProxyEngine(private val stateDir: String) {
 
     val version: String get() = Mobile.version()
 
-    val isRunning: Boolean get() = running != 0L
+    /** Скорость и трафик текущего подключения. */
+    val traffic = TrafficMeter(counters = { tunnelCounters() })
 
-    /** Заявка живой сессии; 0 - ядро стоит. Для хоста, поднятого системой без своей заявки. */
-    val currentSession: Long get() = running
+    /** Счётчики туннеля ядра (rx, tx); null - туннеля нет. Без lock: stop() держит его до конца остановки. */
+    private fun tunnelCounters(): Pair<Long, Long>? = try {
+        Mobile.tunnelStats()?.takeIf { it.up }?.let { it.rxBytes to it.txBytes }
+    } catch (_: Exception) {
+        null
+    }
+
+    val isRunning: Boolean get() = running != 0L
 
     /**
      * Заявка на сессию. Владелец гасит по этому id только свою: пока он
@@ -98,6 +100,10 @@ class ProxyEngine(private val stateDir: String) {
         synchronized(stateDirLock) {
             if (!stateDirApplied) {
                 Mobile.setStateDir(stateDir)
+                runCatching { vault.read()?.let { session ->
+                    Mobile.setVKSession(session.cookies, session.userAgent)
+                    vkUserAgent = session.userAgent
+                } }.onFailure { log.add("Сохранённая сессия VK недоступна", LogLevel.Warning) }
                 stateDirApplied = true
             }
         }
@@ -124,7 +130,17 @@ class ProxyEngine(private val stateDir: String) {
         withContext(Dispatchers.IO + NonCancellable) {
             runCatching {
                 ensureStateDir()
-                Mobile.setVKSession(cookies, userAgent)
+                synchronized(stateDirLock) {
+                    Mobile.setVKSession(cookies, userAgent)
+                    try {
+                        vault.write(VkSessionVault.Session(Mobile.getVKCookies(), userAgent))
+                        vkUserAgent = userAgent
+                    } catch (error: Exception) {
+                        Mobile.clearVKSession()
+                        store.setVkSessionActive(false)
+                        throw error
+                    }
+                }
             }.onSuccess {
                 store.setVkSessionActive(true)
                 store.dismissVkAuthPrompt()
@@ -137,7 +153,12 @@ class ProxyEngine(private val stateDir: String) {
         withContext(Dispatchers.IO + NonCancellable) {
             runCatching {
                 ensureStateDir()
-                Mobile.clearVKSession()
+                synchronized(stateDirLock) {
+                    Mobile.clearVKSession()
+                    store.setVkSessionActive(false)
+                    vkUserAgent = ""
+                    vault.clear()
+                }
             }.onSuccess {
                 store.setVkSessionActive(false)
                 log.add("Сессия аккаунта VK очищена")
@@ -148,7 +169,10 @@ class ProxyEngine(private val stateDir: String) {
     fun cancelVkAuth() {
         store.dismissVkAuthPrompt()
         scope.launch {
-            runCatching { Mobile.cancelVKAuth() }
+            try {
+                Mobile.cancelVKAuth()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -178,7 +202,7 @@ class ProxyEngine(private val stateDir: String) {
                 // библиотеки не встаёт поперёк создания графа DI.
                 ensureStateDir()
                 Mobile.setLogBuffer(false)
-                Mobile.setEventSink(sink)
+                CoreEventSink(session).also { sink = it; Mobile.setEventSink(it) }
                 // Только при туннеле: в прокси-режиме protect увёл бы ядро мимо чужого
                 // активного VPN - поведение, которого сейчас нет.
                 protector = socketProtector?.takeIf { tun != null }?.let { p ->
@@ -191,7 +215,7 @@ class ProxyEngine(private val stateDir: String) {
             running = 0L
             throw e
         }
-        startPolling()
+        store.setTunnelUp(tun != null)
         true
     }
 
@@ -232,54 +256,41 @@ class ProxyEngine(private val stateDir: String) {
 
     private suspend fun stopLocked() {
         running = 0L
-        stopPolling()
         withContext(Dispatchers.IO + NonCancellable) {
             // Отписка раньше остановки - ядро гаснет не мгновенно.
             Mobile.setEventSink(null)
             Mobile.setProtect(null)
             Mobile.stop()
         }
+        sink = null
         protector = null
-    }
-
-    /** Экран с метриками виден. Выключение обнуляет скорости - иначе они замрут на экране. */
-    fun setMetricsEnabled(enabled: Boolean) {
-        if (metricsWanted == enabled) return
-        metricsWanted = enabled
-        if (!enabled) {
-            stopPolling()
-            ProxyStore.clearRates()
-            return
-        }
-        if (running != 0L) startPolling()
     }
 
     /**
      * Устройство проснулось: стримы бросают backoff и пересоздают TURN-аллокации,
      * не дожидаясь гэп-детектора ядра (тик 30 c) и тем более провалов ChannelBind.
-     *
-     * Мимо [lock]: ядро само проверяет, есть ли живая сессия, а ждать за локом
-     * долгий `start`/`stop` смысла нет - к их концу пинок уже неактуален.
      */
-    fun wake() {
-        if (running == 0L) return
-        scope.launch {
-            runCatching { Mobile.wake() }
-                .onFailure { ProxyStore.log("Пробуждение ядра не удалось: ${it.message}", LogLevel.Warning) }
-        }
-    }
+    fun wake(session: Long) = onSession(session, "Пробуждение ядра") { Mobile.wake() }
 
     /**
      * Смена сети: аллокации пересоздаются, туннель и tun-дескриптор остаются.
      * Пустой [dnsServers] оставляет текущие резолверы.
      */
-    fun reconnect(dnsServers: String) {
-        if (running == 0L) return
+    fun reconnect(session: Long, dnsServers: String) = onSession(session, "Переподключение") {
+        Mobile.setDNSServers(dnsServers)
+        Mobile.reconnect()
+    }
+
+    fun setDnsServers(session: Long, dnsServers: String) =
+        onSession(session, "Обновление DNS") { Mobile.setDNSServers(dnsServers) }
+
+    private fun onSession(session: Long, what: String, call: () -> Unit) {
+        if (running != session) return
         scope.launch {
-            runCatching {
-                Mobile.setDNSServers(dnsServers)
-                Mobile.reconnect()
-            }.onFailure { ProxyStore.log("Переподключение не удалось: ${it.message}", LogLevel.Warning) }
+            lock.withLock {
+                if (running != session) return@withLock
+                runCatching(call).onFailure { log.add("$what не удалось: ${it.message}", LogLevel.Warning) }
+            }
         }
     }
 
@@ -300,68 +311,50 @@ class ProxyEngine(private val stateDir: String) {
     /** Эквивалентная CLI-строка для экрана "команда" (гарантированно совпадает с ядром). */
     fun configToArgs(configJson: String): String = Mobile.configToArgs(configJson)
 
-    /** Пустая строка - конфиг валиден. */
-    fun validate(configJson: String): String = Mobile.validateConfig(configJson)
-
-    /** Метрики: событий на них нет, ядро отдаёт только снимок. */
-    private fun startPolling() {
-        if (!metricsWanted) return
-        val next = scope.launch {
-            while (isActive && running != 0L) {
-                delay(POLL_INTERVAL_MS)
-                if (running == 0L) return@launch
-                val snap = Mobile.getState()
-                ProxyStore.setMetrics(
-                    active = snap.streams.toInt(),
-                    total = snap.total.toInt(),
-                    rxRate = snap.rxRate,
-                    txRate = snap.txRate,
-                    tunnelUp = Mobile.tunnelStats().up,
-                )
-            }
-        }
-        poller.getAndSet(next)?.cancel()
-    }
-
-    private fun stopPolling() {
-        poller.getAndSet(null)?.cancel()
-    }
-
     /**
      * Колбэки приходят из горутин Go: блокировать их нельзя, поэтому только
      * запись в StateFlow. После [stop] игнорируются - ядро гаснет не мгновенно,
      * а его хвост не должен оживлять выключённый UI.
      */
-    private inner class CoreEventSink : EventSink {
-        override fun onCaptcha(url: String, manual: Boolean) {
-            if (running == 0L) return
-            store.setCaptcha(url)
-        }
+    private inner class CoreEventSink(private val session: Long) : EventSink {
+        override fun onCaptcha(url: String, manual: Boolean) = Unit
 
 
         override fun onState(state: String, streams: Long, total: Long, errMsg: String) {
-            if (running == 0L) return
-            ProxyStore.setPhase(state.toPhase(), streams.toInt(), total.toInt(), errMsg)
+            if (running != session) return
+            store.setPhase(session, state.toPhase(), streams.toInt(), total.toInt(), errMsg)
         }
 
         override fun onLog(level: String, msg: String, unixMillis: Long) {
-            if (running == 0L) return
-            ProxyStore.log(msg, level.toLogLevel())
+            if (running != session) return
+            log.add(msg, level.toLogLevel())
         }
 
         override fun onVKAuthRequired() {
-            if (running == 0L) return
+            if (running != session) return
             store.requestVkAuth()
+            scope.launch {
+                synchronized(stateDirLock) {
+                    if (running == session && !Mobile.hasVKSession()) {
+                        runCatching { vault.clear() }
+                            .onFailure { log.add("Не удалось удалить истёкшую сессию VK", LogLevel.Warning) }
+                    }
+                }
+            }
         }
 
         override fun onVKCookiesUpdated(cookies: String) {
-            if (running == 0L) return
-            store.setVkSessionActive(cookies.isNotBlank())
+            if (running != session) return
+            scope.launch {
+                synchronized(stateDirLock) {
+                    if (running == session && cookies.isNotBlank() && Mobile.getVKCookies() == cookies) {
+                        runCatching { vault.write(VkSessionVault.Session(cookies, vkUserAgent)) }
+                            .onFailure { log.add("Не удалось сохранить обновлённую сессию VK", LogLevel.Warning) }
+                        store.setVkSessionActive(true)
+                    }
+                }
+            }
         }
-    }
-
-    private companion object {
-        const val POLL_INTERVAL_MS = 2_000L
     }
 }
 

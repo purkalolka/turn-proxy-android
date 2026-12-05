@@ -9,6 +9,7 @@ import com.freeturn.app.domain.proxy.PingMeter
 import com.freeturn.app.domain.proxy.PingResult
 import com.freeturn.app.domain.proxy.PingState
 import com.freeturn.app.domain.proxy.ProxyEngine
+import com.freeturn.app.domain.proxy.ProxyLog
 import com.freeturn.app.domain.proxy.ProxyPhase
 import com.freeturn.app.domain.proxy.ProxyServiceLauncher
 import com.freeturn.app.domain.proxy.ProxyStatus
@@ -16,7 +17,6 @@ import com.freeturn.app.domain.proxy.ProxyStore
 import com.freeturn.app.domain.proxy.TrafficStats
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,12 +42,14 @@ class ProxyViewModel(
     private val pingMeter: PingMeter,
 ) : ViewModel() {
 
-    val status: StateFlow<ProxyStatus> = ProxyStore.status
-    val logs: StateFlow<List<LogEntry>> = ProxyStore.logs
+    val status: StateFlow<ProxyStatus> = store.status
 
-    fun start() = launcher.start()
+    /** Скорость и трафик подключения; опрос идёт только пока экран виден. */
+    val traffic: StateFlow<TrafficStats> =
+        engine.traffic.stats(store.status)
 
-    fun stop() = launcher.stop()
+    // Без буфера: клик во время уже идущего замера игнорируется, а во время ожидания сразу будит цикл.
+    private val pingKick = MutableSharedFlow<Unit>()
 
     private var lastPing: Long? = null
     private var lastPingAt = 0L
@@ -78,32 +80,39 @@ class ProxyViewModel(
     private fun pingLoop() = flow {
         var failures = 0
         var manual = false
+        var lastOutside = false
         while (true) {
+            val showMeasuring = manual || (lastPing == null && !lastOutside)
             val gap = PING_MIN_GAP_MS -
                 (SystemClock.elapsedRealtime() - lastPingAt)
             if (gap > 0) {
-                emit(PingState(lastPing))
+                emit(PingState(lastPing, measuring = showMeasuring, outside = lastOutside))
                 delay(gap)
             }
-            emit(PingState(lastPing, measuring = manual))
+            emit(PingState(lastPing, measuring = showMeasuring, outside = lastOutside))
             val result = pingMeter.measure()
             lastPingAt = SystemClock.elapsedRealtime()
             when (result) {
                 is PingResult.Ok -> {
                     lastPing = result.ms
+                    lastOutside = false
                     failures = 0
                 }
-                PingResult.Outside -> lastPing = null
+                PingResult.Outside -> {
+                    lastPing = null
+                    lastOutside = true
+                    failures = 0
+                }
                 PingResult.Failed -> {
+                    lastOutside = false
                     failures++
                     if (failures >= 2) lastPing = null
                 }
             }
-            emit(PingState(lastPing, outside = result is PingResult.Outside))
-            val wait = if (result is PingResult.Ok) {
-                PING_OK_MS
-            } else {
-                (PING_RETRY_MS shl failures.coerceAtMost(4))
+            emit(PingState(lastPing, outside = lastOutside))
+            val wait = when (result) {
+                is PingResult.Ok, PingResult.Outside -> PING_OK_MS
+                PingResult.Failed -> (PING_RETRY_MS shl failures.coerceAtMost(4))
                     .coerceAtMost(PING_MAX_RETRY_MS)
             }
             manual = withTimeoutOrNull(wait) { pingKick.first() } != null
@@ -136,18 +145,27 @@ class ProxyViewModel(
      * в WG-режиме стартовать нечем, а спрашивать молча, без действия пользователя, нельзя.
      */
     fun onForeground(vpnConsent: () -> Boolean) {
-        if (ProxyStore.status.value.phase != ProxyPhase.Idle) return
+        if (store.status.value.phase != ProxyPhase.Idle) return
         viewModelScope.launch {
             if (!prefs.autoConnectFlow.first()) return@launch
             if (!prefs.proxyDesiredFlow.first()) return@launch
-            if (prefs.clientConfigFlow.first().wireGuardActive && !vpnConsent()) return@launch
+            val tunnel = prefs.clientConfigFlow.first().wireGuardActive
+            // Sticky-старт мог занять сессию, пока читали DataStore.
+            if (engine.isRunning || store.status.value.phase != ProxyPhase.Idle) return@launch
+            if (tunnel && !vpnConsent()) return@launch
             launcher.start()
         }
     }
 
     /** С экрана чистим и файл: сохранять историю против воли пользователя незачем. */
-    fun clearLogs() = ProxyStore.clearLogFile()
+    fun clearLogs() = log.clearAll()
 
     /** false - отправлять нечего. */
-    fun exportLogs(target: java.io.File): Boolean = ProxyStore.exportLogFile(target)
+    suspend fun exportLogs(target: File): Boolean = log.export(target)
 }
+
+private const val PING_OK_MS = 10_000L
+private const val PING_RETRY_MS = 3_000L
+private const val PING_MIN_GAP_MS = 2_000L
+private const val PING_MAX_RETRY_MS = 30_000L
+private const val PING_DOWN_DEBOUNCE_MS = 2_000L

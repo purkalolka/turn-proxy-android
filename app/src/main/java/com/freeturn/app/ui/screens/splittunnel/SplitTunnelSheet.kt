@@ -13,14 +13,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import com.freeturn.app.ui.components.SwitchThumbIcon
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -35,14 +40,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.freeturn.app.R
 import com.freeturn.app.data.config.SplitTunnelMode
 import com.freeturn.app.data.config.splitTunnelSelection
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.data.AppChoice
 import com.freeturn.app.data.installedInternetApps
 import com.freeturn.app.ui.components.EmptyState
+import com.freeturn.app.ui.components.InlineNoticeCard
 import com.freeturn.app.ui.theme.Spacing
 
 @Composable
@@ -53,7 +60,10 @@ fun SplitTunnelModal(
     onModeChange: (String) -> Unit,
     onAppsChange: (String) -> Unit,
     onDismiss: () -> Unit,
-    containerColor: Color = BottomSheetDefaults.ContainerColor
+    containerColor: Color = BottomSheetDefaults.ContainerColor,
+    shared: Boolean = false,
+    sharedUsage: Pair<Int, Int> = 0 to 0,
+    onSharedChange: ((Boolean) -> Unit)? = null
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -70,7 +80,10 @@ fun SplitTunnelModal(
             apps = apps,
             locked = locked,
             onModeChange = onModeChange,
-            onAppsChange = onAppsChange
+            onAppsChange = onAppsChange,
+            shared = shared,
+            sharedUsage = sharedUsage,
+            onSharedChange = onSharedChange
         )
     }
 }
@@ -81,15 +94,19 @@ fun SplitTunnelSheetContent(
     apps: String,
     locked: Boolean,
     onModeChange: (String) -> Unit,
-    onAppsChange: (String) -> Unit
+    onAppsChange: (String) -> Unit,
+    shared: Boolean = false,
+    sharedUsage: Pair<Int, Int> = 0 to 0,
+    onSharedChange: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val splitOn = mode != SplitTunnelMode.ALL
     val controlsEnabled = splitOn && !locked
     // Последний выбранный "рабочий" режим, чтобы свитч вкл возвращал его, а не дефолт.
-    var modeChoice by remember {
+    var lastEnabledMode by remember(shared) {
         mutableStateOf(if (mode != SplitTunnelMode.ALL) mode else SplitTunnelMode.EXCLUDE)
     }
+    val modeChoice = if (splitOn) mode else lastEnabledMode
     var query by remember { mutableStateOf("") }
     // Пустой exclude-список показывает рос-сервисы отмеченными (тот же дефолт, что и в WG).
     val selected = remember(apps, modeChoice) { splitTunnelSelection(modeChoice, apps) }
@@ -123,18 +140,64 @@ fun SplitTunnelSheetContent(
             Switch(
                 checked = splitOn,
                 enabled = !locked,
+                thumbContent = { SwitchThumbIcon(splitOn) },
                 onCheckedChange = { on ->
                     HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
+                    lastEnabledMode = modeChoice
                     onModeChange(if (on) modeChoice else SplitTunnelMode.ALL)
                 }
             )
         }
 
-        if (locked) {
-            LockedBanner(
+        if (onSharedChange != null) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = HorizontalPadding)
+                    .padding(horizontal = HorizontalPadding),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.lg),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.split_tunnel_shared),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = if (shared) {
+                            stringResource(
+                                R.string.split_tunnel_shared_users,
+                                sharedUsage.first,
+                                sharedUsage.second
+                            )
+                        } else {
+                            stringResource(R.string.split_tunnel_shared_desc)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = shared,
+                    enabled = !locked,
+                    thumbContent = { SwitchThumbIcon(shared) },
+                    onCheckedChange = { on ->
+                        HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
+                        onSharedChange(on)
+                    }
+                )
+            }
+        }
+        if (locked) {
+            InlineNoticeCard(
+                message = stringResource(R.string.split_tunnel_locked),
+                modifier = Modifier.padding(horizontal = HorizontalPadding)
+            )
+        }
+
+        if (splitOn && modeChoice == SplitTunnelMode.INCLUDE && selected.isEmpty()) {
+            InlineNoticeCard(
+                message = stringResource(R.string.split_tunnel_include_empty),
+                modifier = Modifier.padding(horizontal = HorizontalPadding)
             )
         }
 
@@ -145,22 +208,43 @@ fun SplitTunnelSheetContent(
                 .fillMaxWidth()
                 .padding(horizontal = HorizontalPadding),
             onSelect = { value ->
-                modeChoice = value
+                lastEnabledMode = value
                 onModeChange(value)
             }
         )
 
-        OutlinedTextField(
+        val searchContainer = MaterialTheme.colorScheme.surfaceContainerHighest
+        TextField(
             value = query,
             onValueChange = { query = it },
             enabled = controlsEnabled,
             singleLine = true,
+            shape = SearchBarDefaults.inputFieldShape,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = searchContainer,
+                unfocusedContainerColor = searchContainer,
+                disabledContainerColor = searchContainer,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = HorizontalPadding),
-            label = { Text(stringResource(R.string.split_tunnel_search)) },
+            placeholder = { Text(stringResource(R.string.split_tunnel_search)) },
             leadingIcon = {
                 Icon(painterResource(R.drawable.search_24px), null)
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(shapes = IconButtonDefaults.shapes(), onClick = { query = "" }) {
+                        Icon(
+                            painterResource(R.drawable.close_24px),
+                            contentDescription = stringResource(R.string.clear)
+                        )
+                    }
+                }
             }
         )
 
@@ -194,29 +278,3 @@ fun SplitTunnelSheetContent(
 private val HorizontalPadding = 16.dp
 
 private val ListHeight = 360.dp
-
-@Composable
-private fun LockedBanner(modifier: Modifier = Modifier) {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                painterResource(R.drawable.info_24px),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer
-            )
-            Text(
-                stringResource(R.string.split_tunnel_locked),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer
-            )
-        }
-    }
-}

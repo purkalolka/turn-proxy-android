@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза, например v4.3.0-vkcalls'
+        description: 'Тег релиза, например v6.0.0-mvp.1'
         required: true
         type: string
 
@@ -58,14 +58,10 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cat > notes.md <<'EOF'
-          Ядро собрано с обходом капчи VK Calls — авторизация проходит сразу.
-
-          ### Что внутри
-          - Ядро `v341-vkcalls` из [purkalolka/free-turn-proxy](https://github.com/purkalolka/free-turn-proxy):
-            - Обход капчи VK Calls (`auth.getAnonymToken` / `messages.getAnonymCallToken` с `client_id=8093730`).
-            - Безопасность ядра: DTLS leaf certificate fingerprint pinning, защита от атак повтора (128-bit sliding window anti-replay), безопасные права доступа.
-          - Стабильная подпись: APK из этого и последующих релизов ставятся обновлением
-            поверх друг друга, удалять приложение не нужно.
+          FreeTurn Android использует ядро `v5.1.0-p1` из форка владельца.
+          Обычные VK Calls требуют входа в аккаунт. VK WorkSpace использует гостевой
+          доступ, если встреча позволяет его. При запросе CAPTCHA подключение останавливается.
+          Для подключения нужен совместимый сервер 5.1.0-p1.
 
           ### Установка
           Скачай APK под свой процессор:

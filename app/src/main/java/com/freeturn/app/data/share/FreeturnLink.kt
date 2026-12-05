@@ -13,8 +13,10 @@ data class FreeturnLink(
     val peer: String,
     val transport: String = "",
     val mode: String = "",
+    val bond: Boolean = false,
     val obfProfile: String = "",
     val obfKey: String = "",
+    val obfTimingMs: Int = 0,
     val n: Int = 0,
     val streamsPerCred: Int = 0,
     val clientId: String = "",
@@ -25,8 +27,9 @@ data class FreeturnLink(
     val kcp: KcpProfile? = null,
     val name: String = "",
     /** Ссылка на звонок владельца - опционально, иначе получатель вводит свою. */
-    val vkLink: String = "",
-    val wgConf: String = ""
+    val callLink: String = "",
+    val wgConf: String = "",
+    val dtlsFingerprint: String = ""
 ) {
     fun encode(): String {
         val sb = StringBuilder("{")
@@ -35,9 +38,11 @@ data class FreeturnLink(
         sb.field("peer", jsonString(peer))
         if (transport.isNotEmpty()) sb.field("transport", jsonString(transport))
         if (mode.isNotEmpty()) sb.field("mode", jsonString(mode))
+        if (bond) sb.field("bond", "true")
         if (obfProfile.isNotEmpty() && obfProfile != "none") {
             sb.field("obf", jsonString(obfProfile))
             sb.field("key", jsonString(obfKey))
+            if (obfTimingMs != 0) sb.field("timing", obfTimingMs.toString())
         }
         if (n != 0) sb.field("n", n.toString())
         if (streamsPerCred != 0) sb.field("spc", streamsPerCred.toString())
@@ -47,8 +52,9 @@ data class FreeturnLink(
         if (dnsServers.isNotEmpty()) sb.field("dnss", jsonString(dnsServers))
         if (kcp != null) sb.field("kcp", kcpJson(kcp))
         if (name.isNotEmpty()) sb.field("name", jsonString(name))
-        if (vkLink.isNotEmpty()) sb.field("vk", jsonString(vkLink))
+        if (callLink.isNotEmpty()) sb.field("vk", jsonString(callLink))
         if (wgConf.isNotEmpty()) sb.field("wg", jsonString(wgConf))
+        if (dtlsFingerprint.isNotEmpty()) sb.field("fp", jsonString(dtlsFingerprint))
         sb.append('}')
         return SCHEME + Base64.getUrlEncoder().withoutPadding()
             .encodeToString(sb.toString().toByteArray(Charsets.UTF_8))
@@ -78,8 +84,10 @@ data class FreeturnLink(
                 peer = peer,
                 transport = o.optString("transport"),
                 mode = o.optString("mode"),
+                bond = o.optBoolean("bond", false),
                 obfProfile = o.optString("obf"),
                 obfKey = o.optString("key"),
+                obfTimingMs = o.optInt("timing", 0),
                 n = o.optInt("n", 0),
                 streamsPerCred = o.optInt("spc", 0),
                 clientId = o.optString("cid"),
@@ -88,8 +96,9 @@ data class FreeturnLink(
                 dnsServers = o.optString("dnss"),
                 kcp = o.optJSONObject("kcp")?.let(::parseKcp),
                 name = o.optString("name"),
-                vkLink = o.optString("vk"),
-                wgConf = o.optString("wg")
+                callLink = o.optString("vk"),
+                wgConf = o.optString("wg"),
+                dtlsFingerprint = o.optString("fp")
             )
         }
 

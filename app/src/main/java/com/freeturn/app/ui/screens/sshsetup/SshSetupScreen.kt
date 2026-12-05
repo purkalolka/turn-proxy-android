@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -52,25 +54,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.config.SshConfig
 import com.freeturn.app.domain.SshConnectionState
-import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.ui.util.HapticUtil
 import com.freeturn.app.ui.components.InlineErrorCard
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
 import com.freeturn.app.ui.components.SshFormFields
 import com.freeturn.app.ui.theme.LocalReducedMotion
 import com.freeturn.app.ui.theme.Spacing
 import com.freeturn.app.viewmodel.server.ServerViewModel
-import com.freeturn.app.viewmodel.settings.SettingsViewModel
+import com.freeturn.app.viewmodel.server.ServerConfigViewModel
 
 @Composable
 fun SshSetupScreen(
     serverViewModel: ServerViewModel,
-    settingsViewModel: SettingsViewModel,
+    serverConfigViewModel: ServerConfigViewModel,
     onConnected: () -> Unit,
     onBack: () -> Unit
 ) {
     // Экран не сервер-скоупный (правит активный SSH). Все серверы удалены, пока экран
     // висел в стеке вкладки - выходим назад: иначе форма пишет в осиротевший конфиг.
-    val snapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
+    val snapshot by serverConfigViewModel.serversSnapshot.collectAsStateWithLifecycle()
     if (snapshot.loaded && snapshot.list.isEmpty()) {
         LaunchedEffect(Unit) { onBack() }
         return
@@ -120,7 +122,7 @@ fun SshSetupScreen(
                 title = { Text(stringResource(R.string.connect_to_server)) },
                 scrollBehavior = scrollBehavior,
                 navigationIcon = {
-                    IconButton(onClick = {
+                    IconButton(shapes = IconButtonDefaults.shapes(), onClick = {
                         HapticUtil.perform(context, HapticUtil.Pattern.SELECTION)
                         onBack()
                     }) {
@@ -193,8 +195,11 @@ fun SshSetupScreen(
                         onSudoPasswordChange = { sudoPassword = it },
                         showSudoPassword = true
                     )
-                    // Ошибка подключения - тональная карточка в тон ошибки.
-                    (sshState as? SshConnectionState.Error)?.let { InlineErrorCard(it.message) }
+                    (sshState as? SshConnectionState.Error)?.let {
+                        InlineErrorCard(
+                            if (it.hostKeyChanged) stringResource(R.string.error_ssh_host_key_changed) else it.message
+                        )
+                    }
                 } else {
                     ConnectionProgressCard(step = stringResource(R.string.ssh_connecting))
                 }

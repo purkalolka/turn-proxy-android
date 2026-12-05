@@ -1,4 +1,4 @@
-package com.freeturn.app.data
+package com.freeturn.app.ui.util
 
 import android.content.Context
 import android.media.AudioAttributes
@@ -8,10 +8,13 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
 import androidx.annotation.RequiresApi
+import com.freeturn.app.viewmodel.HapticEvent
+import com.freeturn.app.viewmodel.Haptics
 
 object HapticUtil {
 
     enum class Pattern {
+        TICK,
         SELECTION,
         CLICK,
         TOGGLE_ON,
@@ -29,6 +32,12 @@ object HapticUtil {
         val vibrator = context.getSystemService(Vibrator::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val effect = when (pattern) {
+                Pattern.TICK -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+                } else {
+                    VibrationEffect.createOneShot(8, 70)
+                }
+
                 Pattern.SELECTION -> VibrationEffect.createOneShot(20, 120)
 
                 Pattern.CLICK -> VibrationEffect.createOneShot(25, 160)
@@ -88,6 +97,7 @@ object HapticUtil {
             } catch (_: Exception) {}
         } else {
             val duration = when (pattern) {
+                Pattern.TICK -> 8L
                 Pattern.SELECTION -> 20L
                 Pattern.CLICK -> 25L
                 Pattern.TOGGLE_ON, Pattern.TOGGLE_OFF -> 50L
@@ -115,4 +125,15 @@ object HapticUtil {
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
+}
+
+class AndroidHaptics(private val context: Context) : Haptics {
+    override fun perform(event: HapticEvent) = HapticUtil.perform(
+        context,
+        when (event) {
+            HapticEvent.SUCCESS -> HapticUtil.Pattern.SUCCESS
+            HapticEvent.ERROR -> HapticUtil.Pattern.ERROR
+            HapticEvent.STEP -> HapticUtil.Pattern.SELECTION
+        }
+    )
 }
