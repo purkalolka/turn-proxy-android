@@ -36,3 +36,6 @@ CLAUDE.md
 # Local integrity manifest for the developer-provided core.
 app/libs/checksums.txt
 app/libs/install.sh
+
+# Kotlin compiler workspace state
+.kotlin/
